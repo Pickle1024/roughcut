@@ -1,0 +1,189 @@
+# System Design
+
+Roughcut is a single-editor tool for collecting client feedback on deliverables (outline, HTML script, video) through a private share link. Everything is one Next.js app backed by PostgreSQL and a files volume, all running in Docker Compose.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph B["Browsers"]
+        direction TB
+        E["Editor workspace<br/>(password login)"]
+        C["Client page<br/>(share token, no login)"]
+        F["Sandboxed iframe<br/>(allow-scripts only)"]
+        C --- F
+        E --- F
+    end
+
+    subgraph D["Docker Compose"]
+        direction LR
+        A["Next.js app<br/>(pages + API)"]
+        P["Prisma"]
+        PG[("PostgreSQL")]
+        S["Storage module"]
+        V[("Volume:<br/>original files")]
+        A --> P --> PG
+        A --> S --> V
+    end
+
+    E -->|upload / resolve / reset link| A
+    C -->|view / comment / approve| A
+    A -->|serve file + sandbox CSP| F
+    F -.->|postMessage only| C
+```
+
+Docker Compose contains the Next.js app, PostgreSQL, and the files volume. The two browser roles stay outside; each embeds the same sandboxed iframe component (client: view and comment; editor: preview and jump-to-anchor), deliberately outside the trust boundary.
+
+## Responsibilities
+
+- **Editor workspace** — password-protected dashboard where the editor creates projects, uploads new versions, resolves comments, and resets the share link.
+- **Client page** — no-login page behind a share token where the client views the latest version of each deliverable, pins comments to elements or timestamps, and approves.
+- **Sandboxed iframe** — renders the uploaded HTML (or converted outline) with `sandbox="allow-scripts"` and no other privileges; reports click positions to the parent via postMessage and receives jump-to-anchor commands back, with all messages treated as untrusted UI hints, never as data.
+- **Next.js app** — the only writer of state: validates every request (anchor shape, version lock, tokens), enforces the three-tier external-link rule at upload, and serves files with a sandboxing CSP header.
+- **Prisma** — typed query layer over the four tables; carries no business rules.
+- **PostgreSQL** — single source of truth for projects, versions, comments, and tokens.
+- **Storage module + volume** — stores original uploads only (`.md` / `.html` / `.mp4`) under per-project directories; outline-to-HTML conversion and overlay injection happen at serve time, and all file I/O goes through this one module.
+
+## API (v1)
+
+Editor routes authenticate with a session cookie (single password); client routes carry the share token in the path, so the link alone grants access. A revoked or wrong token always returns 404, so a reset link is indistinguishable from one that never existed. No response ever includes `authorTokenHash` — the browser keeps its raw token locally and the server compares hashes only.
+
+**Editor (session cookie)**
+
+| Method | Path | Success | Errors |
+|---|---|---|---|
+| POST | `/api/auth/login` | 204, session cookie | 400 malformed, 401 wrong password |
+| GET | `/api/projects` | JSON list of projects with per-deliverable unresolved counts | 401 |
+| GET | `/api/projects/:id` | 200, project JSON: deliverables with versions, comments, unresolved counts | 401, 404 |
+| POST | `/api/projects` | 201, project JSON + share URL | 400 invalid name, 401 |
+| PATCH | `/api/projects/:id` | 200, updated project (rename) | 400, 401, 404 |
+| DELETE | `/api/projects/:id` | 204; DB rows and volume directory removed | 401, 404 |
+| POST | `/api/projects/:id/share-token` | 200, new share URL (old one dies immediately) | 401, 404 |
+| POST | `/api/projects/:id/deliverables/:kind/versions` | 201, version JSON; creates the deliverable on first upload; font-link warnings included | 400 bad file, 401, 404, 413 too large, 422 external links rejected (URL list in body) |
+| GET | `/api/projects/:id/comments` | JSON list, filterable by status and version | 401, 404 |
+| PATCH | `/api/comments/:id` | 200, comment JSON (`resolved` set/unset — works on archived versions) | 400, 401, 404 |
+| POST | `/api/versions/:id/reopen` | 200, version JSON (`approvedAt` cleared) | 401, 404, 409 not latest or not locked |
+| GET | `/api/versions/:id/file` | file stream with sandbox CSP headers (injected HTML / converted outline / mp4 with Range support, 206 Partial Content) | 401, 404 |
+
+**Client (share token in path)**
+
+| Method | Path | Success | Errors |
+|---|---|---|---|
+| GET | `/api/share/:token` | 200, page payload: project name, stage status, deliverables with version list and latest pointers, unresolved counts | 404 invalid or revoked token |
+| GET | `/api/share/:token/versions/:versionId/comments` | 200, JSON list of comments for that version (pins + list); never includes `authorTokenHash` | 404 |
+| GET | `/api/share/:token/versions/:versionId/file` | file stream with sandbox CSP headers, same serving rules as editor route | 404 |
+| POST | `/api/share/:token/versions/:versionId/comments` | 201, comment JSON | 400 invalid anchor for this version's kind, 404, 409 version approved or superseded (archived) |
+| PATCH | `/api/share/:token/comments/:id` | 200, comment JSON; only the commenter's own unresolved comments | 400, 404 (not theirs), 409 version approved or superseded |
+| DELETE | `/api/share/:token/comments/:id` | 204; only the commenter's own unresolved comments | 404, 409 version approved or superseded |
+| POST | `/api/share/:token/versions/:versionId/approve` | 200, version JSON (`approvedAt` set, version locked) | 404, 409 already approved or not the latest version |
+
+Comment and anchor validation (kind match, time bounds, path length/depth) happens server-side on every write, per the Responsibilities section; approving with unresolved comments is allowed and counted server-side. A version with a newer sibling is archived: client writes on it — comment, edit, delete, approve — return 409, and the editor can only reopen the latest version.
+
+## Key flows
+
+Client comments on an image in the HTML, then the editor jumps back to it from the sidebar:
+
+```mermaid
+sequenceDiagram
+    participant P as Client page
+    participant F as Sandboxed iframe
+    participant A as API
+    participant E as Editor workspace
+
+    Note over F: overlay script injected at serve time
+    F->>F: client clicks an image
+    F->>F: capture element path, text snapshot, pin position
+    F-->>P: postMessage(anchor) — untrusted hint
+    P->>A: POST /api/share/:token/versions/:v/comments
+    A->>A: validate token, anchor kind, bounds, version not locked or archived
+    A->>A: insert comment (authorTokenHash = sha-256 of browser token)
+    A-->>P: 201 comment
+    P->>P: draw pin on the element box
+    Note over E: sidebar picks the comment up on next load (no push)
+    E->>E: editor clicks the comment
+    E-->>F: postMessage(jump to anchorPath)
+    F->>F: scroll to the element and highlight
+```
+
+The editor uploads V2, the client approves it:
+
+```mermaid
+sequenceDiagram
+    participant E as Editor workspace
+    participant A as API
+    participant S as Storage module + volume
+    participant P as Client page
+
+    E->>A: POST /api/projects/:id/deliverables/:kind/versions (multipart)
+    A->>A: external-link check (three tiers) — 422 with URL list on rejection
+    A->>S: write file to temp path, then final location
+    A->>A: insert Version (number = previous + 1)
+    A-->>E: 201 version JSON — V1 and its comments now archived read-only
+    Note over P: same share link, client reloads — V2 is latest
+    P->>A: GET /api/share/:token
+    A-->>P: V2 payload + V1 unresolved count
+    P->>P: approve dialog (confirms N unresolved on V1)
+    P->>A: POST /api/share/:token/versions/:v2/approve
+    A->>A: check V2 is latest and not already approved
+    A->>A: set approvedAt, lock comments
+    A-->>P: 200 version JSON (locked) — stage advances
+```
+
+## Data model
+
+```mermaid
+erDiagram
+    PROJECT ||--o{ DELIVERABLE : contains
+    DELIVERABLE ||--o{ VERSION : contains
+    VERSION ||--o{ COMMENT : receives
+
+    PROJECT {
+        string   id PK
+        string   name
+        string   shareToken "plaintext, unique - the share link"
+        datetime createdAt
+    }
+    DELIVERABLE {
+        string id PK
+        string   kind "OUTLINE / SCRIPT / VIDEO"
+        string projectId FK
+    }
+    VERSION {
+        string   id PK
+        int      number "1, 2, 3 - unique per deliverable"
+        string   fileName
+        string   filePath "original file in volume"
+        int      byteSize
+        float    durationSec "video only"
+        datetime approvedAt "null = awaiting approval; set = locked"
+        string   approvedByName
+        datetime createdAt
+        string   deliverableId FK
+    }
+    COMMENT {
+        string   id PK
+        string   versionId FK
+        string   authorTokenHash "sha-256 of the browser token"
+        string   authorName
+        string   body
+        string   anchorPath "HTML: element path"
+        string   anchorText "HTML: text snapshot at click"
+        float    anchorX "pct within clicked element"
+        float    anchorY "pct within clicked element"
+        float    timeSec "video: start"
+        float    endTimeSec "video: optional end"
+        datetime resolvedAt "null = unresolved"
+        datetime createdAt
+        datetime updatedAt
+    }
+```
+
+One deliverable per kind per project is enforced by a database unique constraint. A comment's anchor must match its parent version's kind (element fields for outline/script, time fields for video) and is validated in the API. Approving a version sets `approvedAt`, which locks new comments; reopening clears it. Deleting a project cascades in the database first, then removes the project's directory in the volume.
+
+## Failure cases
+
+- **Video comment with no time, or end before start** — Rejected with 400 by the API validator: `timeSec` must fall within the version's duration, and `endTimeSec`, when present, must be greater than `timeSec`. Every write goes through the API, so no database CHECK is needed in v1.
+- **A comment is being written while someone else approves** — Both are ordinary writes, so the worst case is one lost or one extra comment, never corruption: if the comment lands before the approval commits, it shows up as unresolved on the approved version; if the version is already locked, the API returns 409 and the client keeps the draft. Concurrent approvals use a conditional update (`approvedAt IS NULL`), so only the first takes effect.
+- **File write fails after the DB row is in, or project files outlive their deletion** — Rows and files are kept consistent by ordering, not transactions: uploads write the file before inserting the row, and deletion commits the database cascade before removing the project's directory, so a failure can only leave an orphan file (harmless, sweepable), never a row pointing at nothing.
+- **Upload interrupted halfway** — The request body is written to a temp path and moved into its final location before the row is inserted, so an aborted upload leaves nothing but a swept temp file; the client simply sees that the upload failed.
+- **Malicious script inside an uploaded HTML** — Assume it runs and design so that does not matter: the sandboxed iframe has no same-origin or storage access, the file response's CSP blocks every external request, and its postMessages are untrusted UI hints — state changes only through the API after server-side validation.
