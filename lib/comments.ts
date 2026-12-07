@@ -55,8 +55,8 @@ export function parseAnchor(raw: unknown): Anchor | null {
   return { path, text, xPct, yPct, rect: { left, top, width, height } };
 }
 
-export function validateAnchorForKind(anchor: ValidatedAnchor, kind: string): boolean {
-  if (kind === "OUTLINE" || kind === "SCRIPT") {
+export function validateAnchorForFormat(anchor: ValidatedAnchor, format: string): boolean {
+  if (format === "TEXT" || format === "HTML") {
     return Boolean(anchor.path);
   }
   return false;

@@ -36,13 +36,13 @@ Docker Compose contains the Next.js app, PostgreSQL, and the files volume. The t
 
 ## Responsibilities
 
-- **Editor workspace** — password-protected dashboard where the editor creates projects, uploads new versions, resolves comments, and resets the share link.
-- **Client page** — no-login page behind a share token where the client views the latest version of each deliverable, pins comments to elements or timestamps, and approves.
-- **Sandboxed iframe** — renders the uploaded HTML (or converted outline) with `sandbox="allow-scripts"` and no other privileges; reports click positions to the parent via postMessage and receives jump-to-anchor commands back, with all messages treated as untrusted UI hints, never as data.
-- **Next.js app** — the only writer of state: validates every request (anchor shape, version lock, tokens), enforces the three-tier external-link rule at upload, and serves files with a sandboxing CSP header.
+- **Editor workspace** — password-protected dashboard where the editor creates projects, adds deliverables (name + format + order, max 12 per project), uploads versions with a short note, resolves comments, and resets the share link.
+- **Client page** — no-login page behind a share token where the client views each deliverable's latest version (older versions read-only via a dropdown), pins comments to elements or timestamps, and approves.
+- **Sandboxed iframe** — renders the uploaded HTML (or converted text deliverable) with `sandbox="allow-scripts"` and no other privileges; reports click positions to the parent via postMessage and receives jump-to-anchor commands back, with all messages treated as untrusted UI hints, never as data.
+- **Next.js app** — the only writer of state: validates every request (anchor shape by format, version lock, tokens), enforces the three-tier external-link rule at upload, and serves files with a sandboxing CSP header.
 - **Prisma** — typed query layer over the four tables; carries no business rules.
-- **PostgreSQL** — single source of truth for projects, versions, comments, and tokens.
-- **Storage module + volume** — stores original uploads only (`.md` / `.html` / `.mp4`) under per-project directories; outline-to-HTML conversion and overlay injection happen at serve time, and all file I/O goes through this one module.
+- **PostgreSQL** — single source of truth for projects, deliverables, versions, comments, and tokens.
+- **Storage module + volume** — stores original uploads only (`.md` / `.html` / `.mp4`) under per-project directories; text-to-HTML conversion and overlay injection happen at serve time, and all file I/O goes through this one module.
 
 ## API (v1)
 
@@ -55,22 +55,25 @@ Editor routes authenticate with a session cookie (single password); client route
 | POST | `/api/auth/login` | 204, session cookie | 400 malformed, 401 wrong password |
 | POST | `/api/auth/logout` | 204, session cookie cleared | 401 |
 | GET | `/api/projects` | JSON list of projects with per-deliverable unresolved counts | 401 |
-| GET | `/api/projects/:id` | 200, project JSON: deliverables with versions, comments, unresolved counts | 401, 404 |
+| GET | `/api/projects/:id` | 200, project JSON: deliverables (name, format, position) with versions (including note), comments, unresolved counts | 401, 404 |
 | POST | `/api/projects` | 201, project JSON + share URL | 400 invalid name, 401 |
 | PATCH | `/api/projects/:id` | 200, updated project (rename) | 400, 401, 404 |
 | DELETE | `/api/projects/:id` | 204; DB rows and volume directory removed | 401, 404 |
 | POST | `/api/projects/:id/share-token` | 200, new share URL (old one dies immediately) | 401, 404 |
-| POST | `/api/projects/:id/deliverables/:kind/versions` | 201, version JSON; creates the deliverable on first upload; font-link warnings included | 400 bad file, 401, 404, 413 too large, 422 external links rejected (URL list in body) |
+| POST | `/api/projects/:id/deliverables` | 201, deliverable JSON `{ name, format }`; appended at the end of the tab order | 400 invalid name/format or over the 12-per-project limit, 401, 404, 409 duplicate name |
+| PATCH | `/api/projects/:id/deliverables/:deliverableId` | 200, deliverable JSON; accepts `{ name?, move?: "up"\|"down" }` — format is immutable | 400, 401, 404, 409 duplicate name |
+| DELETE | `/api/projects/:id/deliverables/:deliverableId` | 204; versions and comments cascade, then the versions' files are removed from the volume | 401, 404 |
+| POST | `/api/projects/:id/deliverables/:deliverableId/versions` | 201, version JSON; multipart file + optional `note` (≤500 chars, multiline); rules depend on the deliverable's format | 400 bad file, 401, 404, 413 too large, 422 external links rejected (URL list in body) |
 | GET | `/api/projects/:id/comments` | JSON list, filterable by status and version | 401, 404 |
 | PATCH | `/api/comments/:id` | 200, comment JSON (`resolved` set/unset — works on archived versions) | 400, 401, 404 |
 | POST | `/api/versions/:id/reopen` | 200, version JSON (`approvedAt` cleared) | 401, 404, 409 not latest or not locked |
-| GET | `/api/versions/:id/file` | file stream with sandbox CSP headers (injected HTML / converted outline / mp4 with Range support, 206 Partial Content) | 401, 404 |
+| GET | `/api/versions/:id/file` | file stream with sandbox CSP headers (converted text / injected HTML / mp4 with Range support, 206 Partial Content) | 401, 404 |
 
 **Client (share token in path)**
 
 | Method | Path | Success | Errors |
 |---|---|---|---|
-| GET | `/api/share/:token` | 200, page payload: project name, stage status, deliverables with version list and latest pointers, unresolved counts | 404 invalid or revoked token |
+| GET | `/api/share/:token` | 200, page payload: project name, stage status, deliverables (name, format, position) with version list (including note) and latest pointers, unresolved counts; empty deliverables are included so the client sees the planned tabs | 404 invalid or revoked token |
 | GET | `/api/share/:token/versions/:versionId/comments` | 200, JSON list of comments for that version (pins + list); never includes `authorTokenHash` | 404 |
 | GET | `/api/share/:token/versions/:versionId/file` | file stream with sandbox CSP headers, same serving rules as editor route | 404 |
 | POST | `/api/share/:token/versions/:versionId/comments` | 201, comment JSON | 400 invalid anchor for this version's kind, 404, 409 version approved or superseded (archived) |
@@ -78,7 +81,7 @@ Editor routes authenticate with a session cookie (single password); client route
 | DELETE | `/api/share/:token/comments/:id` | 204; only the commenter's own unresolved comments | 404, 409 version approved or superseded |
 | POST | `/api/share/:token/versions/:versionId/approve` | 200, version JSON (`approvedAt` set, version locked) | 404, 409 already approved or not the latest version |
 
-Comment and anchor validation (kind match, time bounds, path length/depth) happens server-side on every write, per the Responsibilities section; approving with unresolved comments is allowed and counted server-side. A version with a newer sibling is archived: client writes on it — comment, edit, delete, approve — return 409, and the editor can only reopen the latest version.
+Comment and anchor validation (format match: element fields for text/HTML, time fields for video; bounds, path length/depth) happens server-side on every write, per the Responsibilities section; approving with unresolved comments is allowed and counted server-side. A version with a newer sibling is archived: client writes on it — comment, edit, delete, approve — return 409, and the editor can only reopen the latest version.
 
 ## Key flows
 
@@ -146,8 +149,10 @@ erDiagram
     }
     DELIVERABLE {
         string id PK
-        string   kind "OUTLINE / SCRIPT / VIDEO"
-        string projectId FK
+        string   name "editor-chosen, unique per project - the tab label"
+        enum     format "TEXT / HTML / VIDEO - immutable after creation"
+        int      position "tab order, normalized 0..n-1"
+        string   projectId FK
     }
     VERSION {
         string   id PK
@@ -155,6 +160,7 @@ erDiagram
         string   fileName
         string   filePath "original file in volume"
         int      byteSize
+        string   note "optional upload note, max 500 chars, multiline"
         float    durationSec "video only"
         datetime approvedAt "null = awaiting approval; set = locked"
         string   approvedByName
@@ -167,8 +173,8 @@ erDiagram
         string   authorTokenHash "sha-256 of the browser token"
         string   authorName
         string   body
-        string   anchorPath "HTML: element path"
-        string   anchorText "HTML: text snapshot at click"
+        string   anchorPath "text/HTML: element path"
+        string   anchorText "text/HTML: text snapshot at click"
         float    anchorX "pct within clicked element"
         float    anchorY "pct within clicked element"
         float    timeSec "video: start"
@@ -179,12 +185,12 @@ erDiagram
     }
 ```
 
-One deliverable per kind per project is enforced by a database unique constraint. A comment's anchor must match its parent version's kind (element fields for outline/script, time fields for video) and is validated in the API. Approving a version sets `approvedAt`, which locks new comments; reopening clears it. Deleting a project cascades in the database first, then removes the project's directory in the volume.
+Deliverables are created by the editor with a name unique per project (database unique constraint on `(projectId, name)`) and a format fixed at creation; tab order is the `position` column, normalized to 0..n-1 by the API after every create, delete and move. A comment's anchor must match its parent version's deliverable format (element fields for text/HTML, time fields for video) and is validated in the API. Approving a version sets `approvedAt`, which locks new comments; reopening clears it. Deleting a deliverable cascades to its versions and comments in the database first, then removes the recorded files from the volume; deleting a project cascades everything and then removes the project's directory.
 
 ## Failure cases
 
 - **Video comment with no time, or end before start** — Rejected with 400 by the API validator: `timeSec` must fall within the version's duration, and `endTimeSec`, when present, must be greater than `timeSec`. Every write goes through the API, so no database CHECK is needed in v1.
 - **A comment is being written while someone else approves** — Both are ordinary writes, so the worst case is one lost or one extra comment, never corruption: if the comment lands before the approval commits, it shows up as unresolved on the approved version; if the version is already locked, the API returns 409 and the client keeps the draft. Concurrent approvals use a conditional update (`approvedAt IS NULL`), so only the first takes effect.
-- **File write fails after the DB row is in, or project files outlive their deletion** — Rows and files are kept consistent by ordering, not transactions: uploads write the file before inserting the row, and deletion commits the database cascade before removing the project's directory, so a failure can only leave an orphan file (harmless, sweepable), never a row pointing at nothing.
+- **File write fails after the DB row is in, or files outlive their deletion** — Rows and files are kept consistent by ordering, not transactions: uploads write the file before inserting the row; deleting a deliverable or a project commits the database cascade first, then removes the recorded files, so a failure can only leave an orphan file (harmless, sweepable), never a row pointing at nothing.
 - **Upload interrupted halfway** — The request body is written to a temp path and moved into its final location before the row is inserted, so an aborted upload leaves nothing but a swept temp file; the client simply sees that the upload failed.
 - **Malicious script inside an uploaded HTML** — Assume it runs and design so that does not matter: the sandboxed iframe has no same-origin or storage access, the file response's CSP blocks every external request, and its postMessages are untrusted UI hints — state changes only through the API after server-side validation.

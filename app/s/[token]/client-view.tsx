@@ -3,14 +3,19 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import DeliverableViewer, { type ViewerAnchor, type ViewerComment } from "@/components/DeliverableViewer";
 
+type ShareDeliverable = {
+  id: string;
+  name: string;
+  format: "TEXT" | "HTML" | "VIDEO";
+  position: number;
+  versions: { id: string; number: number; note: string | null; approvedAt: string | null; createdAt: string }[];
+  latestVersionId: string | null;
+  unresolved: number;
+};
+
 type SharePayload = {
   project: { name: string };
-  deliverables: {
-    kind: string;
-    versions: { id: string; number: number; approvedAt: string | null; createdAt: string }[];
-    latestVersionId: string | null;
-    unresolved: number;
-  }[];
+  deliverables: ShareDeliverable[];
 };
 
 type ClientComment = ViewerComment & { own: boolean };
@@ -33,7 +38,8 @@ export default function ClientShareView({ token }: { token: string }) {
   const [clientToken, setClientToken] = useState<string | null>(null);
   const [payload, setPayload] = useState<SharePayload | null>(null);
   const [notFound, setNotFound] = useState(false);
-  const [versionId, setVersionId] = useState<string | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [selectedVersion, setSelectedVersion] = useState<Record<string, string | undefined>>({});
   const [comments, setComments] = useState<ClientComment[]>([]);
   const [name, setName] = useState("");
   const [body, setBody] = useState("");
@@ -42,6 +48,20 @@ export default function ClientShareView({ token }: { token: string }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<{ id: string; body: string } | null>(null);
+
+  const loadComments = useCallback(
+    async (t: string, vid: string) => {
+      const res = await fetch(`/api/share/${token}/versions/${vid}/comments`, {
+        headers: { "x-roughcut-token": t },
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { comments: ClientComment[] };
+        setComments(data.comments);
+      }
+    },
+    [token]
+  );
 
   useEffect(() => {
     const t = loadOrCreateClientToken();
@@ -55,28 +75,40 @@ export default function ClientShareView({ token }: { token: string }) {
           return;
         }
         if (!res.ok) throw new Error("failed");
-        const data = (await res.json()) as SharePayload;
-        setPayload(data);
-        const outline = data.deliverables.find((d) => d.kind === "OUTLINE");
-        if (outline?.latestVersionId) {
-          setVersionId(outline.latestVersionId);
-          return loadComments(t, outline.latestVersionId);
-        }
+        setPayload((await res.json()) as SharePayload);
       })
       .catch(() => setError("Could not load this project. Try refreshing."));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
-  const loadComments = useCallback(async (t: string, vid: string) => {
-    const res = await fetch(`/api/share/${token}/versions/${vid}/comments`, {
-      headers: { "x-roughcut-token": t },
-      cache: "no-store",
-    });
-    if (res.ok) {
-      const data = (await res.json()) as { comments: ClientComment[] };
-      setComments(data.comments);
+  const deliverables = payload?.deliverables ?? [];
+  const active = deliverables.find((d) => d.id === activeId) ?? deliverables[0] ?? null;
+  useEffect(() => {
+    if (deliverables.length > 0 && !deliverables.some((d) => d.id === activeId)) {
+      setActiveId(deliverables[0].id);
     }
-  }, [token]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deliverables.map((d) => d.id).join(",")]);
+
+  const versionsDesc = [...(active?.versions ?? [])].sort((a, b) => b.number - a.number);
+  const latest = versionsDesc[0];
+  const selected = versionsDesc.find((v) => v.id === selectedVersion[active?.id ?? ""]) ?? latest;
+  const versionId = selected?.id ?? null;
+  const isOld = Boolean(selected && latest && selected.number < latest.number);
+
+  useEffect(() => {
+    if (clientToken && versionId) {
+      setComments([]);
+      void loadComments(clientToken, versionId);
+    }
+  }, [clientToken, versionId, loadComments]);
+
+  useEffect(() => {
+    setPending(null);
+    setEditing(null);
+    setError("");
+    if (isOld) setModeOn(false);
+  }, [versionId, isOld]);
 
   function toggleMode() {
     setModeOn((on) => !on);
@@ -125,7 +157,7 @@ export default function ClientShareView({ token }: { token: string }) {
   }
 
   async function saveEdit(commentId: string, next: string) {
-    if (!clientToken) return;
+    if (!clientToken || !versionId) return;
     setBusy(true);
     try {
       const res = await fetch(`/api/share/${token}/comments/${commentId}`, {
@@ -135,7 +167,7 @@ export default function ClientShareView({ token }: { token: string }) {
       });
       if (res.ok) {
         setEditing(null);
-        if (versionId) await loadComments(clientToken, versionId);
+        await loadComments(clientToken, versionId);
       } else if (res.status === 409) {
         setError("This comment can no longer be changed.");
       } else {
@@ -147,7 +179,7 @@ export default function ClientShareView({ token }: { token: string }) {
   }
 
   async function deleteComment(commentId: string) {
-    if (!clientToken) return;
+    if (!clientToken || !versionId) return;
     if (!window.confirm("Delete this comment?")) return;
     setBusy(true);
     try {
@@ -156,7 +188,7 @@ export default function ClientShareView({ token }: { token: string }) {
         headers: { "x-roughcut-token": clientToken },
       });
       if (res.ok || res.status === 404) {
-        if (versionId) await loadComments(clientToken, versionId);
+        await loadComments(clientToken, versionId);
       } else if (res.status === 409) {
         setError("This comment can no longer be deleted.");
       } else {
@@ -182,88 +214,144 @@ export default function ClientShareView({ token }: { token: string }) {
     return <div className="center-note">{error || "Loading…"}</div>;
   }
 
-  const outline = payload.deliverables.find((d) => d.kind === "OUTLINE");
-  const unresolved = payload.deliverables.reduce((n, d) => n + d.unresolved, 0);
+  const unresolved = deliverables.reduce((n, d) => n + d.unresolved, 0);
+
+  if (deliverables.length === 0) {
+    return (
+      <div className="page">
+        <header className="topbar">
+          <strong>{payload.project.name}</strong>
+        </header>
+        <p className="center-note">Nothing has been shared yet. Check back later.</p>
+      </div>
+    );
+  }
 
   return (
     <div className="page">
       <header className="topbar">
         <strong>{payload.project.name}</strong>
-        <span className="badge">Shared review</span>
-        {versionId && <span className="badge">Outline v{outline?.versions.find((v) => v.id === versionId)?.number}</span>}
-        {unresolved > 0 && <span className="badge">{unresolved} open</span>}
-        {versionId && (
-          <label className="mode">
-            <span>Comment mode</span>
+        <span className="tabs">
+          {deliverables.map((d) => (
             <button
+              key={d.id}
               type="button"
-              role="switch"
-              aria-checked={modeOn}
-              className="switch"
-              onClick={toggleMode}
+              className={d.id === active?.id ? "tab active" : "tab"}
+              onClick={() => setActiveId(d.id)}
             >
-              <span className="knob" />
+              {d.name}
             </button>
-          </label>
-        )}
+          ))}
+        </span>
+        {unresolved > 0 && <span className="badge topbar-action">{unresolved} open</span>}
       </header>
-      {versionId && outline?.latestVersionId ? (
-        <DeliverableViewer
-          fileUrl={`/api/share/${token}/versions/${versionId}/file`}
-          comments={comments}
-          pending={pending}
-          modeOn={modeOn}
-          onPick={onPick}
-          emptyHint={
-            <p className="empty">
-              Turn on comment mode, then click any heading, sentence or image to leave the first comment.
-            </p>
-          }
-          cardActions={(c) =>
-            editing?.id === c.id ? (
-              <div className="card-actions" onClick={(e) => e.stopPropagation()}>
-                <textarea
-                  value={editing.body}
-                  onChange={(e) => setEditing({ id: c.id, body: e.target.value })}
-                  maxLength={2000}
-                  autoFocus
-                />
-                {error && <p className="err">{error}</p>}
-                <div className="row">
-                  <button type="button" className="ghost btn-sm" onClick={() => setEditing(null)}>
-                    Cancel
+      {active && selected ? (
+        <div className="panel">
+          <div className="panel-bar">
+            <select
+              className="version-select"
+              value={selected.id}
+              onChange={(e) => setSelectedVersion((prev) => ({ ...prev, [active.id]: e.target.value }))}
+              aria-label={`${active.name} version`}
+            >
+              {versionsDesc.map((v) => (
+                <option key={v.id} value={v.id}>
+                  v{v.number}
+                  {v.id === latest?.id ? " · latest" : ""}
+                </option>
+              ))}
+            </select>
+            {isOld ? (
+              <span className="panel-bar-note">
+                This is an older version (v{selected.number}). Comments are closed.
+              </span>
+            ) : (
+              <label className="mode panel-bar-action">
+                <span>Comment mode</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={modeOn}
+                  className="switch"
+                  onClick={toggleMode}
+                >
+                  <span className="knob" />
+                </button>
+              </label>
+            )}
+          </div>
+          {selected.note && <div className="note-line">{selected.note}</div>}
+          <DeliverableViewer
+            key={selected.id}
+            fileUrl={`/api/share/${token}/versions/${selected.id}/file`}
+            comments={comments}
+            pending={pending}
+            modeOn={modeOn}
+            onPick={onPick}
+            emptyHint={
+              isOld ? (
+                <p className="empty">Comments on this version are closed.</p>
+              ) : (
+                <p className="empty">
+                  Turn on comment mode, then click any heading, sentence or image to leave the first comment.
+                </p>
+              )
+            }
+            cardActions={(c) =>
+              editing?.id === c.id ? (
+                <div className="card-actions" onClick={(e) => e.stopPropagation()}>
+                  <textarea
+                    value={editing.body}
+                    onChange={(e) => setEditing({ id: c.id, body: e.target.value })}
+                    maxLength={2000}
+                    autoFocus
+                  />
+                  {error && <p className="err">{error}</p>}
+                  <div className="row">
+                    <button type="button" className="ghost btn-sm" onClick={() => setEditing(null)}>
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="primary btn-sm"
+                      disabled={busy}
+                      onClick={() => void saveEdit(c.id, editing.body.trim())}
+                    >
+                      Save
+                    </button>
+                  </div>
+                </div>
+              ) : c.own && !c.resolved && !isOld ? (
+                <div className="card-actions" onClick={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    className="ghost btn-sm"
+                    onClick={() => setEditing({ id: c.id, body: c.body })}
+                  >
+                    Edit
                   </button>
                   <button
                     type="button"
-                    className="primary btn-sm"
+                    className="danger btn-sm"
                     disabled={busy}
-                    onClick={() => void saveEdit(c.id, editing.body.trim())}
+                    onClick={() => void deleteComment(c.id)}
                   >
-                    Save
+                    Delete
                   </button>
                 </div>
-              </div>
-            ) : c.own && !c.resolved ? (
-              <div className="card-actions" onClick={(e) => e.stopPropagation()}>
-                <button type="button" className="ghost btn-sm" onClick={() => setEditing({ id: c.id, body: c.body })}>
-                  Edit
-                </button>
-                <button
-                  type="button"
-                  className="danger btn-sm"
-                  disabled={busy}
-                  onClick={() => void deleteComment(c.id)}
-                >
-                  Delete
-                </button>
-              </div>
-            ) : null
-          }
-        />
-      ) : (
-        <p className="center-note">Nothing to review yet. The outline will appear here once it is uploaded.</p>
-      )}
-      {pending && (
+              ) : null
+            }
+          />
+        </div>
+      ) : active ? (
+        <div className="panel">
+          <div className="upload-panel">
+            <h1>{active.name}</h1>
+            <p>Nothing here yet. Content will appear here once it is shared.</p>
+          </div>
+        </div>
+      ) : null}
+      {pending && !isOld && (
         <form className="comment-box" onSubmit={submit}>
           <p className="on">Comment on: &ldquo;{pending.text || "this element"}&rdquo;</p>
           <input

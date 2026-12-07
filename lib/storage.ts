@@ -46,6 +46,18 @@ export async function deleteVersionFile(relativePath: string): Promise<void> {
   await rm(path.join(root, dir, fileName), { force: true });
 }
 
+export async function deleteVersionFiles(relativePaths: string[]): Promise<void> {
+  await Promise.all(
+    relativePaths.map((relativePath) => {
+      const [dir, fileName] = relativePath.split("/");
+      if (!dir || !fileName || !PROJECT_ID_RE.test(dir) || !FILE_NAME_RE.test(fileName)) {
+        return Promise.resolve();
+      }
+      return rm(path.join(root, dir, fileName), { force: true }).catch(() => {});
+    })
+  );
+}
+
 export async function deleteProjectDir(projectId: string): Promise<void> {
   if (!PROJECT_ID_RE.test(projectId)) throw new Error("bad project id");
   await rm(path.join(root, projectId), { recursive: true, force: true });

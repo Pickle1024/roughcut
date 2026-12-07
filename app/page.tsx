@@ -227,8 +227,8 @@ export default function Workspace() {
                     {totalUnresolved} unresolved
                   </span>
                   {p.deliverables.map((d) => (
-                    <span key={d.kind} className="badge subtle">
-                      {d.kind.toLowerCase()} v{d.versions.length}
+                    <span key={d.id} className="badge subtle">
+                      {d.name} v{d.versions.length}
                     </span>
                   ))}
                   <span className="meta-date">

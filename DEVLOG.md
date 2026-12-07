@@ -2,6 +2,30 @@
 
 One entry per step, written after browser testing. Facts only.
 
+## Step 3 — script upload and deliverable tabs (2026-12-07)
+
+Built in three rounds; two design changes came out of testing before anything was committed.
+
+Done (final state):
+
+- Deliverables are editor-created per project: name (unique per project, max 60 chars), format (TEXT / HTML / VIDEO, immutable after creation), order (position column, normalized 0..n-1 by the API), max 12 per project. Empty projects get a quick-setup panel (Outline / Storyboard / Final film presets plus a custom name & format form); tabs are added, renamed, reordered and deleted through a per-tab menu with confirmation on delete.
+- Upload: POST /api/projects/:id/deliverables/:deliverableId/versions, rules per format (TEXT: .md/.markdown, max 2 MB; HTML: .html only, max 25 MB, must contain `<html` or `<!doctype html`; VIDEO: 400 until Step 4), optional note up to 500 chars, multiline. Version numbers continue per deliverable; superseded versions reject client writes with 409.
+- External-link three-tier check at upload (lib/link-check.ts, local scanning only, no fetches): external or relative src/srcset/poster on img/source/video/audio/track, external script[src], external stylesheet links and @import are blocking — upload rejected with 422 and the sorted URL list; font links (font-CDN stylesheets, @font-face, rel=preload as=font) only warn and are returned in the 201 body; plain `<a>` and preconnect/canonical are ignored; data: URIs pass everywhere.
+- File responses carry the strict CSP from decision 12 (`sandbox allow-scripts; default-src 'none'; img-src data:; media-src data:; font-src data:; style-src 'unsafe-inline' data:; script-src 'unsafe-inline' data:`) plus noindex — for converted text deliverables and uploaded HTML alike (HTML served as-is with the overlay injected).
+- Upload note (decision 17): the editor picks a file, writes the optional note in a box, confirms; the note renders above the content for editor and client, pre-wrapped.
+- Editor tabs: version dropdown per deliverable ("v2 · latest", "v1 · 2 open"), note line above the content, comments sidebar with Mark resolved / Reopen working on archived versions. Client tabs mirror the editor's order; empty tabs show "Nothing here yet"; archived versions show "This is an older version (vN). Comments are closed." with the comment toggle removed and no edit/delete on comments; pins and jump-to-anchor work on any version.
+
+Changed during testing:
+
+1. First round kept the Step 2b page structure: each deliverable showed only its latest version, so after uploading a new version the old one disappeared from view — testing read this as "the new upload overwrote the old one". Fix: each deliverable got a version dropdown defaulting to the latest version; older versions stay viewable with their own content and comments, client writes on them are refused with an explanation, and the editor can still mark old comments resolved. (Version viewing pulled forward from PLAN Step 5.)
+2. Second round used three fixed tabs (Outline / Script / Video, one each). Testing showed the fixed set does not match the real production flow: some projects need intermediate check-ins between outline and final film — scene test clips, scene images, character turnarounds — and the set differs per project. Deliverables became editor-created (name + format + order), each a tab with its own versions, comments and Approve; every upload gained the client-facing note; deletion cascades versions, comments and files; format is immutable after creation; PLAN.md and SYSTEM_DESIGN.md updated to the deliverable model (decisions 16–17).
+
+Tested, passed:
+
+- curl matrix: 12 deliverables ok, 13th 400; duplicate name 409 within the same project; rename 200; move up/down swaps a pair and renormalizes positions; format change 400; note upload 201 with the multiline note visible in the share payload; 501-char note 400; .html into a TEXT deliverable 400; external-image + external-stylesheet HTML rejected 422 with the URL list (plain anchor links not listed); font-only HTML 201 with the Google Fonts URL as a warning; deleting a deliverable with one version removes its file from the volume; empty deliverables expose `latestVersionId: null` so the client can render the empty tab.
+- Browser run (Playwright): quick-setup presets create Outline and Storyboard, custom VIDEO tab through the add form, rename and reorder through the tab menu, duplicate-name error surfaced in the UI, storyboard uploaded through the note box with a two-line note shown to the client, empty client tab "Nothing here yet", V2 upload with a new note, dropdown back to V1 shows the old note and old comments, editor resolves a comment on the archived V1 and the client sees it gray without edit/delete and with the pins intact, tab deleted via menu, 375px viewport keeps the comment form usable.
+- Direct file URL: bare document with no outer UI; localStorage access throws SecurityError (opaque origin).
+
 ## Step 2b — outline upload, client page, database comments (2026-12-07)
 
 Done:

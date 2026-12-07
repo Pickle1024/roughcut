@@ -22,16 +22,23 @@ export function versionFileTitle(fileName: string): string {
 }
 
 export async function serveVersionFile(version: NonNullable<VersionWithContext>): Promise<Response> {
-  if (version.deliverable.kind === "OUTLINE") {
-    let markdown: string;
-    try {
-      markdown = (await readVersionFile(version.filePath)).toString("utf8");
-    } catch {
-      apiLog("/api/versions/:id/file", "GET", 404, "file missing in volume");
-      return new Response("file not found", { status: 404 });
-    }
-    const html = injectOverlay(markdownToHtmlDocument(markdown, versionFileTitle(version.fileName)));
+  let content: string;
+  try {
+    content = (await readVersionFile(version.filePath)).toString("utf8");
+  } catch {
+    apiLog("/api/versions/:id/file", "GET", 404, "file missing in volume");
+    return new Response("file not found", { status: 404 });
+  }
+  if (version.deliverable.format === "TEXT") {
+    const html = injectOverlay(
+      markdownToHtmlDocument(content, versionFileTitle(version.fileName))
+    );
     return new Response(html, {
+      headers: { ...FILE_RESPONSE_HEADERS, "Content-Type": "text/html; charset=utf-8" },
+    });
+  }
+  if (version.deliverable.format === "HTML") {
+    return new Response(injectOverlay(content), {
       headers: { ...FILE_RESPONSE_HEADERS, "Content-Type": "text/html; charset=utf-8" },
     });
   }

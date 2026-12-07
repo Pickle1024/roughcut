@@ -30,7 +30,7 @@ export async function GET(request: Request, { params }: RouteProps): Promise<Res
   const comments = await prisma.comment.findMany({
     where,
     orderBy: { createdAt: "asc" },
-    include: { version: { include: { deliverable: { select: { kind: true } } } } },
+    include: { version: { include: { deliverable: { select: { format: true } } } } },
   });
   apiLog("/api/projects/:id/comments", "GET", 200, `${comments.length} comment(s)`);
   return Response.json({
@@ -38,7 +38,7 @@ export async function GET(request: Request, { params }: RouteProps): Promise<Res
       id: c.id,
       versionId: c.versionId,
       versionNumber: c.version.number,
-      kind: c.version.deliverable.kind,
+      format: c.version.deliverable.format,
       authorName: c.authorName,
       body: c.body,
       anchor: {

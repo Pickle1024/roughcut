@@ -7,9 +7,9 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-enum Kind {
-  OUTLINE
-  SCRIPT
+enum Format {
+  TEXT
+  HTML
   VIDEO
 }
 
@@ -23,12 +23,14 @@ model Project {
 
 model Deliverable {
   id        String    @id @default(cuid())
-  kind      Kind
+  name      String
+  format    Format
+  position  Int
   projectId String
   project   Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
   versions  Version[]
 
-  @@unique([projectId, kind])
+  @@unique([projectId, name])
 }
 
 model Version {
@@ -37,6 +39,7 @@ model Version {
   fileName       String
   filePath       String
   byteSize       Int
+  note           String?
   durationSec    Float?
   approvedAt     DateTime?
   approvedByName String?

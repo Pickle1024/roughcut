@@ -1,5 +1,6 @@
 export const FILE_RESPONSE_HEADERS: Record<string, string> = {
-  "Content-Security-Policy": "sandbox allow-scripts",
+  "Content-Security-Policy":
+    "sandbox allow-scripts; default-src 'none'; img-src data:; media-src data:; font-src data:; style-src 'unsafe-inline' data:; script-src 'unsafe-inline' data:",
   "Cache-Control": "no-store",
   "X-Content-Type-Options": "nosniff",
   "X-Robots-Tag": "noindex",

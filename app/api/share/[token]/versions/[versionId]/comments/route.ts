@@ -16,7 +16,7 @@ async function loadShareVersion(token: string, versionId: string) {
   const version = await prisma.version.findUnique({
     where: { id: versionId },
     include: {
-      deliverable: { select: { kind: true, projectId: true, project: { select: { id: true } } } },
+      deliverable: { select: { format: true, projectId: true, project: { select: { id: true } } } },
       _count: { select: { comments: true } },
     },
   });
@@ -74,9 +74,9 @@ export async function POST(request: Request, { params }: RouteProps): Promise<Re
     apiLog("/api/share/:token/versions/:id/comments", "POST", 404);
     return Response.json({ status: "not_found" }, { status: 404 });
   }
-  const kind = version.deliverable.kind;
-  if (kind !== "OUTLINE" && kind !== "SCRIPT") {
-    apiLog("/api/share/:token/versions/:id/comments", "POST", 400, "anchor does not match kind");
+  const format = version.deliverable.format;
+  if (format !== "TEXT" && format !== "HTML") {
+    apiLog("/api/share/:token/versions/:id/comments", "POST", 400, "anchor does not match format");
     return Response.json({ status: "invalid_anchor" }, { status: 400 });
   }
 
