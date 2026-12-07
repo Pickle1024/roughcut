@@ -1,0 +1,33 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-roughcut}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-roughcut}
+      POSTGRES_DB: ${POSTGRES_DB:-roughcut}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-roughcut}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  app:
+    build: .
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-roughcut}:${POSTGRES_PASSWORD:-roughcut}@db:5432/${POSTGRES_DB:-roughcut}
+      FILES_DIR: ${FILES_DIR:-/data/files}
+    ports:
+      - "3000:3000"
+    volumes:
+      - files:${FILES_DIR:-/data/files}
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  db-data:
+  files:
