@@ -77,7 +77,7 @@ Editor routes authenticate with a session cookie (single password); client route
 | GET | `/api/share/:token/versions/:versionId/comments` | 200, JSON list of comments for that version (pins + list); never includes `authorTokenHash` | 404 |
 | GET | `/api/share/:token/versions/:versionId/file` | file stream with sandbox CSP headers, same serving rules as editor route | 404 |
 | POST | `/api/share/:token/versions/:versionId/comments` | 201, comment JSON | 400 invalid anchor for this version's kind, 404, 409 version approved or superseded (archived) |
-| PATCH | `/api/share/:token/comments/:id` | 200, comment JSON; only the commenter's own unresolved comments | 400, 404 (not theirs), 409 version approved or superseded |
+| PATCH | `/api/share/:token/comments/:id` | 200, comment JSON; accepts `body` always, and `drawing` on video comments (same validation as create; `null` or an empty stroke list removes the drawing; omitted = keep). Time and element anchors are not editable. Only the commenter's own unresolved comments on the latest unlocked version | 400 (invalid body/drawing, drawing on text/HTML comment), 404 (not theirs), 409 version approved or superseded or comment resolved |
 | DELETE | `/api/share/:token/comments/:id` | 204; only the commenter's own unresolved comments | 404, 409 version approved or superseded |
 | POST | `/api/share/:token/versions/:versionId/approve` | 200, version JSON (`approvedAt` set, version locked) | 404, 409 already approved or not the latest version |
 
@@ -179,6 +179,7 @@ erDiagram
         float    anchorY "pct within clicked element"
         float    timeSec "video: start"
         float    endTimeSec "video: optional end"
+        json     drawing "video only, nullable: strokes (brush + color + pct point list)"
         datetime resolvedAt "null = unresolved"
         datetime createdAt
         datetime updatedAt

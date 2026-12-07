@@ -1,6 +1,7 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { apiLog } from "@/lib/log";
-import { toClientComment, validateBody } from "@/lib/comments";
+import { parseDrawing, toClientComment, validateBody, type Drawing } from "@/lib/comments";
 import { clientTokenFromRequest, hashClientToken } from "@/lib/token";
 
 type RouteProps = {
@@ -15,7 +16,7 @@ async function loadOwnComment(token: string, commentId: string, rawToken: string
   if (!project) return null;
   const comment = await prisma.comment.findUnique({
     where: { id: commentId },
-    include: { version: { include: { deliverable: { select: { projectId: true } } } } },
+    include: { version: { include: { deliverable: { select: { format: true, projectId: true } } } } },
   });
   if (!comment || comment.version.deliverable.projectId !== project.id) return null;
   if (comment.authorTokenHash !== hashClientToken(rawToken)) return null;
@@ -36,7 +37,8 @@ export async function PATCH(request: Request, { params }: RouteProps): Promise<R
     apiLog("/api/share/:token/comments/:id", "PATCH", 400, "invalid json");
     return Response.json({ status: "invalid_json" }, { status: 400 });
   }
-  const body = validateBody((raw as { body?: unknown })?.body);
+  const parsed = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+  const body = validateBody(parsed.body);
   if (!body) {
     apiLog("/api/share/:token/comments/:id", "PATCH", 400, "validation error");
     return Response.json({ status: "validation_error" }, { status: 400 });
@@ -57,7 +59,26 @@ export async function PATCH(request: Request, { params }: RouteProps): Promise<R
     apiLog("/api/share/:token/comments/:id", "PATCH", 409, "version locked");
     return Response.json({ status: "version_locked" }, { status: 409 });
   }
-  const updated = await prisma.comment.update({ where: { id: comment.id }, data: { body } });
+
+  const data: { body: string; drawing?: Drawing | typeof Prisma.DbNull } = { body };
+  const format = comment.version.deliverable.format;
+  if (parsed.drawing !== undefined) {
+    if (format !== "VIDEO") {
+      if (parsed.drawing !== null) {
+        apiLog("/api/share/:token/comments/:id", "PATCH", 400, "drawing on non-video comment");
+        return Response.json({ status: "drawing_not_supported" }, { status: 400 });
+      }
+    } else {
+      const drawing = parseDrawing(parsed.drawing);
+      if (!drawing.ok) {
+        apiLog("/api/share/:token/comments/:id", "PATCH", 400, "invalid drawing");
+        return Response.json({ status: "invalid_drawing" }, { status: 400 });
+      }
+      data.drawing = drawing.drawing ?? Prisma.DbNull;
+    }
+  }
+
+  const updated = await prisma.comment.update({ where: { id: comment.id }, data });
   apiLog("/api/share/:token/comments/:id", "PATCH", 200, "updated");
   return Response.json(toClientComment(updated, true));
 }

@@ -2,6 +2,26 @@
 
 One entry per step, written after browser testing. Facts only.
 
+## Step 4 — editing the drawing on posted video comments (2026-12-07)
+
+Done:
+
+- PATCH `/api/share/:token/comments/:id` now accepts `drawing` on video comments with exactly the create-time validation (brush names, fixed palette, 2-point rect/arrow, 500-point freehand, 12 strokes, 32 KB, percent bounds): a new drawing replaces the old one, `null` or an empty stroke list removes it, omitting the field keeps it. Removing the drawing keeps the comment, its body and its time anchor; anchor/time fields sent in a PATCH body are ignored. `drawing` on TEXT/HTML comments is rejected `drawing_not_supported` (a bare `null` stays a no-op there, matching POST). The own / unresolved / latest-version guards are unchanged (404, `comment_resolved`, `version_locked`). Prisma detail: clearing a nullable JSON column needs `Prisma.DbNull`, not a bare `null`.
+- Client edit flow: Edit on a video comment seeks the video back to the comment's second and pauses (new `jumpRequest` prop on the viewer) and preloads the saved strokes into the draft. The card edit box gains the new-comment draw toolbar (arm toggle, brushes, palette, n/12 counter, Undo, Clear); the draft overlay replaces the saved overlay while editing. Save sends the draft (empty → drawing removed, so Clear + Save deletes the drawing and the comment stays with text only); Cancel discards draft changes and the saved drawing stays server-side.
+- The edit draft is anchored to the comment's second (`anchoredSec` on the pending drawing): while editing, the draft overlay hides whenever the video is more than 0.25 s away from that second — by scrubbing or by playback — and a "Back to m:ss" button appears under the player; clicking it seeks back, pauses, and the overlay shows again. The create-flow protections are untouched: the seek-with-draft confirm and the play auto-pause stay gated on the new-comment time, so editing neither nags on seek nor blocks playback.
+
+Changed during manual testing:
+
+1. First cut had a dedicated "Remove drawing" button next to Clear in the edit toolbar. Removed after a manual pass: Clear + Save already deletes the drawing, and one button fewer reads cleaner. A tooltip on Clear states that saving after it removes the drawing.
+2. First cut let the edit-draft overlay float over whatever frame the video was on after a seek, which misreads as feedback about that frame. Replaced by the anchored-second behavior above.
+
+Tested, passed:
+
+- API matrix (node script, tmp dir, fresh project deleted after): body-only PATCH round-trips the drawing byte-identical; replacement round-trips exact; 13 invalid-drawing shapes (bad brush/color, 1- or 3-point rect, single-point freehand, out-of-bounds and non-numeric coordinates, strokes not an array, drawing not an object, 13 strokes, 501 points, 12×500 oversized) all 400 `invalid_drawing`; `null` removes with body and timeSec intact; empty strokes stored as null; re-adding after removal works; no-drawing comment PATCH keeps null and accepts `drawing: null` as a no-op; range comment accepts and later drops a drawing with start/end unchanged; TEXT comment + drawing 400 `drawing_not_supported`, + `null` 200 no-op; share and editor comment lists carry the drawing and leak no token/hash; PATCH with another client token 404; resolved 409 `comment_resolved` and editor reopen restores editability; superseded V1 409 `version_locked`; version with the approved flag set (via psql — the approve UI is Step 5) 409, editable again after clearing; PATCH without body 400; response never contains `authorTokenHash`. Run against the final PATCH route (unchanged by the later UI iterations).
+- Browser (Playwright, system Chrome; fresh project per run, deleted after; final state, 38 checks): card shows the drawing badge; Edit jumps to the comment's second, pauses, preloads 2/12 strokes into the toolbar and shows them in the overlay; overlay is pointer-events none until armed; seeking while editing opens no confirm, hides the overlay and shows "Back to 0:10"; the button seeks back, pauses and the 2 strokes re-appear; playback with an edit draft is not force-paused and the overlay stays hidden with the button available while away; armed overlay accepts a freehand stroke (3/12); Undo → 2/12; Clear → 0/12 with Undo/Clear disabled and the overlay unmounted; no Remove drawing button exists; redraw one stroke and save → badge stays, card click jumps to 10 s and overlays the saved stroke, pointer-events none; re-edit → Clear → save → badge gone, comment still listed, server state is `drawing: null` with timeSec and body intact, the other comment's drawing untouched; Clear + Cancel keeps the saved drawing server-side; TEXT comment edit shows no draw toolbar; 375px viewport keeps the toolbar inside the width.
+- Intermediate script crashes during test development were wrong response-shape paths in the test scripts themselves (`deliverable`/`version` wrappers, empty `note` field), fixed in the scripts.
+- `tsc --noEmit` and `next build` clean.
+
 ## Step 4 — drawing annotations on video comments (2026-12-07)
 
 Done:

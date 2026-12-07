@@ -57,6 +57,9 @@ export type PendingDrawing = {
   brush: DrawingBrush;
   color: string;
   armed: boolean;
+  // Set while editing a comment: the second the draft is anchored to. The draft
+  // overlay hides while the video is away from it, with a "Back to m:ss" button.
+  anchoredSec?: number;
 };
 
 const MIN_POINT_DIST = 0.5;
@@ -68,6 +71,7 @@ type Props<TComment extends ViewerComment> = {
   pending?: ViewerAnchor | null;
   pendingTime?: PendingTime | null;
   pendingDrawing?: PendingDrawing | null;
+  jumpRequest?: { timeSec: number; nonce: number } | null;
   modeOn: boolean;
   format: "TEXT" | "HTML" | "VIDEO";
   durationSec?: number | null;
@@ -86,6 +90,7 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
   pending,
   pendingTime,
   pendingDrawing,
+  jumpRequest,
   modeOn,
   format,
   durationSec,
@@ -274,6 +279,10 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
       timer = setTimeout(() => seekCbRef.current?.(t), 300);
     }
     function handlePlay() {
+      // Draft protections apply to the new-comment flow only (pendingTime set).
+      // While editing a comment, the drawing stays anchored to its saved second,
+      // like the saved-drawing overlay, so playback is not interrupted.
+      if (!pendingTimeRef.current) return;
       const hasDraft = (draftRef.current?.strokes.length ?? 0) > 0 || inProgressRef.current !== null;
       if (hasDraft) videoRef.current?.pause();
     }
@@ -291,6 +300,15 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
   useEffect(() => {
     if (pendingDrawing) setActiveCommentId(null);
   }, [pendingDrawing]);
+
+  useEffect(() => {
+    if (format !== "VIDEO" || !jumpRequest) return;
+    const video = videoRef.current;
+    if (!video) return;
+    video.currentTime = jumpRequest.timeSec;
+    video.pause();
+    setVideoTime(jumpRequest.timeSec);
+  }, [jumpRequest, format]);
 
   function jumpTo(comment: TComment) {
     if (format === "VIDEO") {
@@ -408,11 +426,17 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
     const savedActive = activeCommentId ? comments.find((c) => c.id === activeCommentId) ?? null : null;
     const savedDrawing = pendingDrawing ? null : parseStoredDrawing(savedActive?.drawing);
     const savedStrokes = savedDrawing?.strokes ?? [];
+    const anchoredSec = pendingDrawing?.anchoredSec;
+    const draftAway =
+      typeof anchoredSec === "number" && Math.abs(videoTime - anchoredSec) > SEEK_SLACK_SEC;
     const showOverlay =
       !fullscreen &&
       contentRect !== null &&
       videoSize !== null &&
-      (Boolean(pendingDrawing?.armed) || draftStrokes.length > 0 || inProgress !== null || savedStrokes.length > 0);
+      (pendingDrawing
+        ? !draftAway &&
+          (Boolean(pendingDrawing.armed) || draftStrokes.length > 0 || inProgress !== null)
+        : savedStrokes.length > 0);
     const svgStrokes: DrawingStroke[] = pendingDrawing
       ? inProgress
         ? [...draftStrokes, inProgress]
@@ -494,6 +518,9 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
               onSeeked={(e) => {
                 if (videoRef.current?.paused) setVideoTime(e.currentTarget.currentTime);
               }}
+              onTimeUpdate={(e) => {
+                if (draftRef.current?.anchoredSec != null) setVideoTime(e.currentTarget.currentTime);
+              }}
             />
             {showOverlay && contentRect && videoSize && (
               <svg
@@ -544,13 +571,28 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
                 )}
               </div>
             )}
-            {modeOn && videoPaused && dur > 0 && !pendingTime && (
+            {modeOn && videoPaused && dur > 0 && !pendingTime && !draftAway && (
               <button
                 type="button"
                 className="primary tl-capture"
                 onClick={() => onPickTime?.(videoRef.current?.currentTime ?? videoTime)}
               >
                 Comment at {fmtTime(videoRef.current?.currentTime ?? videoTime)}
+              </button>
+            )}
+            {draftAway && (draftStrokes.length > 0 || inProgress !== null) && (
+              <button
+                type="button"
+                className="primary tl-capture"
+                onClick={() => {
+                  const video = videoRef.current;
+                  if (video && typeof anchoredSec === "number") {
+                    video.currentTime = anchoredSec;
+                    video.pause();
+                  }
+                }}
+              >
+                Back to {fmtTime(anchoredSec ?? 0)}
               </button>
             )}
           </div>
@@ -631,7 +673,7 @@ function parseAnchor(raw: unknown): ViewerAnchor | null {
 }
 
 // Stored drawings were validated server-side at write time; this only guards the shape.
-function parseStoredDrawing(raw: unknown): Drawing | null {
+export function parseStoredDrawing(raw: unknown): Drawing | null {
   if (!raw || typeof raw !== "object") return null;
   if (!Array.isArray((raw as { strokes?: unknown }).strokes)) return null;
   return raw as Drawing;

@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import DeliverableViewer, {
   fmtTime,
+  parseStoredDrawing,
   parseTimeInput,
   type PendingDrawing,
   type PendingTime,
@@ -34,6 +35,16 @@ type SharePayload = {
 
 type ClientComment = ViewerComment & { own: boolean };
 
+type EditState = {
+  id: string;
+  body: string;
+  video: boolean;
+  strokes: DrawingStroke[];
+  anchoredSec?: number;
+};
+
+type JumpRequest = { timeSec: number; nonce: number };
+
 function loadOrCreateClientToken(): string {
   const KEY = "roughcut:token";
   let token = localStorage.getItem(KEY);
@@ -63,7 +74,9 @@ export default function ClientShareView({ token }: { token: string }) {
   const [modeOn, setModeOn] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [editing, setEditing] = useState<{ id: string; body: string } | null>(null);
+  const [editing, setEditing] = useState<EditState | null>(null);
+  const [jumpRequest, setJumpRequest] = useState<JumpRequest | null>(null);
+  const jumpNonceRef = useRef(0);
   const [draftDrawing, setDraftDrawing] = useState<DrawingStroke[]>([]);
   const [drawBrush, setDrawBrush] = useState<DrawingBrush>("freehand");
   const [drawColor, setDrawColor] = useState<string>(DRAWING_COLORS[0]);
@@ -128,21 +141,35 @@ export default function ClientShareView({ token }: { token: string }) {
     setPendingTime(null);
     setEndTimeDraft("");
     setEditing(null);
+    setJumpRequest(null);
     setError("");
     setDraftDrawing([]);
     setDrawArmed(false);
     if (isOld) setModeOn(false);
   }, [versionId, isOld]);
 
-  const pendingDrawing: PendingDrawing | null = useMemo(
-    () =>
-      pendingTime
-        ? { strokes: draftDrawing, brush: drawBrush, color: drawColor, armed: drawArmed }
-        : null,
-    [pendingTime, draftDrawing, drawBrush, drawColor, drawArmed]
-  );
+  const pendingDrawing: PendingDrawing | null = useMemo(() => {
+    if (editing) {
+      return editing.video
+        ? {
+            strokes: editing.strokes,
+            brush: drawBrush,
+            color: drawColor,
+            armed: drawArmed,
+            anchoredSec: editing.anchoredSec,
+          }
+        : null;
+    }
+    return pendingTime
+      ? { strokes: draftDrawing, brush: drawBrush, color: drawColor, armed: drawArmed }
+      : null;
+  }, [editing, pendingTime, draftDrawing, drawBrush, drawColor, drawArmed]);
 
   function onDrawingCommit(stroke: DrawingStroke) {
+    if (editing?.video) {
+      setEditing((cur) => (cur ? { ...cur, strokes: commitDrawingStroke(cur.strokes, stroke) } : cur));
+      return;
+    }
     setDraftDrawing((prev) => commitDrawingStroke(prev, stroke));
   }
 
@@ -163,16 +190,49 @@ export default function ClientShareView({ token }: { token: string }) {
   }
 
   function onPick(anchor: ViewerAnchor) {
+    setEditing(null);
+    setDrawArmed(false);
     setPending(anchor);
     setBody("");
     setError("");
   }
 
   function onPickTime(timeSec: number) {
+    setEditing(null);
+    setDrawArmed(false);
     setPendingTime({ timeSec, endTimeSec: null });
     setEndTimeDraft("");
     setBody("");
     setError("");
+  }
+
+  function startEdit(c: ClientComment) {
+    const video = active?.format === "VIDEO";
+    setPending(null);
+    setPendingTime(null);
+    setEndTimeDraft("");
+    setDraftDrawing([]);
+    setError("");
+    setEditing({
+      id: c.id,
+      body: c.body,
+      video,
+      strokes: parseStoredDrawing(c.drawing)?.strokes ?? [],
+      anchoredSec: video && c.anchor.timeSec !== null && c.anchor.timeSec !== undefined ? c.anchor.timeSec : undefined,
+    });
+    if (video && c.anchor.timeSec !== null && c.anchor.timeSec !== undefined) {
+      jumpNonceRef.current += 1;
+      setJumpRequest({ timeSec: c.anchor.timeSec, nonce: jumpNonceRef.current });
+    }
+  }
+
+  function setEditStrokes(next: DrawingStroke[]) {
+    setEditing((cur) => (cur ? { ...cur, strokes: next } : cur));
+  }
+
+  function cancelEdit() {
+    setEditing(null);
+    setDrawArmed(false);
   }
 
   async function submit(e: FormEvent<HTMLFormElement>) {
@@ -266,15 +326,23 @@ export default function ClientShareView({ token }: { token: string }) {
 
   async function saveEdit(commentId: string, next: string) {
     if (!clientToken || !versionId) return;
+    const cur = editing;
+    if (!cur || cur.id !== commentId) return;
     setBusy(true);
+    setError("");
     try {
+      const payload: Record<string, unknown> = { body: next };
+      if (cur.video) {
+        payload.drawing = cur.strokes.length > 0 ? { strokes: cur.strokes } : null;
+      }
       const res = await fetch(`/api/share/${token}/comments/${commentId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json", "x-roughcut-token": clientToken },
-        body: JSON.stringify({ body: next }),
+        body: JSON.stringify(payload),
       });
       if (res.ok) {
         setEditing(null);
+        setDrawArmed(false);
         await loadComments(clientToken, versionId);
       } else if (res.status === 409) {
         setError("This comment can no longer be changed.");
@@ -396,6 +464,7 @@ export default function ClientShareView({ token }: { token: string }) {
             pending={pending}
             pendingTime={pendingTime}
             pendingDrawing={pendingDrawing}
+            jumpRequest={jumpRequest}
             modeOn={modeOn}
             format={active.format}
             durationSec={selected.durationSec}
@@ -427,13 +496,70 @@ export default function ClientShareView({ token }: { token: string }) {
                 <div className="card-actions" onClick={(e) => e.stopPropagation()}>
                   <textarea
                     value={editing.body}
-                    onChange={(e) => setEditing({ id: c.id, body: e.target.value })}
+                    onChange={(e) => setEditing({ ...editing, body: e.target.value })}
                     maxLength={2000}
                     autoFocus
                   />
+                  {editing.video && (
+                    <div className="draw-toolbar">
+                      <button
+                        type="button"
+                        className={drawArmed ? "primary btn-sm" : "ghost btn-sm"}
+                        onClick={() => setDrawArmed((a) => !a)}
+                        title="While drawing, the player controls are covered. Stop drawing to use them."
+                      >
+                        {drawArmed ? "Stop drawing" : "Draw on frame"}
+                      </button>
+                      {drawArmed && (
+                        <span className="draw-tools">
+                          {(["rect", "arrow", "freehand"] as DrawingBrush[]).map((b) => (
+                            <button
+                              key={b}
+                              type="button"
+                              className={drawBrush === b ? "ghost btn-sm active" : "ghost btn-sm"}
+                              onClick={() => setDrawBrush(b)}
+                              title={b === "rect" ? "Drag to draw a frame" : b === "arrow" ? "Drag to draw an arrow" : "Draw freely"}
+                            >
+                              {b === "rect" ? "Frame" : b === "arrow" ? "Arrow" : "Free"}
+                            </button>
+                          ))}
+                          {DRAWING_COLORS.map((col) => (
+                            <button
+                              key={col}
+                              type="button"
+                              className={drawColor === col ? "swatch active" : "swatch"}
+                              style={{ background: col }}
+                              onClick={() => setDrawColor(col)}
+                              aria-label={`Draw in ${col}`}
+                            />
+                          ))}
+                        </span>
+                      )}
+                      <span className="draw-count">
+                        {editing.strokes.length}/{MAX_DRAWING_STROKES}
+                      </span>
+                      <button
+                        type="button"
+                        className="ghost btn-sm"
+                        disabled={editing.strokes.length === 0}
+                        onClick={() => setEditStrokes(editing.strokes.slice(0, -1))}
+                      >
+                        Undo
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost btn-sm"
+                        disabled={editing.strokes.length === 0}
+                        onClick={() => setEditStrokes([])}
+                        title="Saving after this removes the drawing from the comment. The comment and its text stay."
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  )}
                   {error && <p className="err">{error}</p>}
                   <div className="row">
-                    <button type="button" className="ghost btn-sm" onClick={() => setEditing(null)}>
+                    <button type="button" className="ghost btn-sm" onClick={cancelEdit}>
                       Cancel
                     </button>
                     <button
@@ -451,7 +577,7 @@ export default function ClientShareView({ token }: { token: string }) {
                   <button
                     type="button"
                     className="ghost btn-sm"
-                    onClick={() => setEditing({ id: c.id, body: c.body })}
+                    onClick={() => startEdit(c)}
                   >
                     Edit
                   </button>
