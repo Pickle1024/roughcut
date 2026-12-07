@@ -49,6 +49,7 @@ export async function GET(request: Request, { params }: RouteProps): Promise<Res
         timeSec: c.timeSec,
         endTimeSec: c.endTimeSec,
       },
+      drawing: c.drawing ?? null,
       resolved: c.resolvedAt !== null,
       createdAt: c.createdAt.toISOString(),
       updatedAt: c.updatedAt.toISOString(),

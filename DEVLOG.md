@@ -2,6 +2,24 @@
 
 One entry per step, written after browser testing. Facts only.
 
+## Step 4 — drawing annotations on video comments (2026-12-07)
+
+Done:
+
+- Video comments can carry one drawing: 6-color fixed palette, up to 12 strokes per comment; each stroke is brush (rect / arrow / freehand) + color + a point list in percent coordinates (0–100) of the video frame. Stored as `Comment.drawing` (JSONB, nullable) in a new migration (init untouched). Optional on single-point and range comments alike; drawing on TEXT/HTML deliverables is rejected 400.
+- Capture: with the comment box open, "Draw on frame" arms a transparent SVG positioned over the real video content area — computed as the contain-fit of videoWidth/videoHeight inside the player box — so letterbox bars (portrait video, max-height) are excluded and percent coordinates land on the frame, not the player. The overlay is `pointer-events: none` whenever drawing is not armed (native controls stay clickable); native video fullscreen hides the overlay and disarms drawing via `fullscreenchange`.
+- Freehand thins while drawing: points closer than 0.5% to the previous one are not recorded. At commit the caps are enforced silently — a stroke over 500 points or a drawing JSON over 32 KB is decimated by dropping every other interior point (first/last always kept), never an error; the server still rejects over-limit data (normal interaction cannot reach that path). Rect/arrow are two-point drags, degenerate clicks are dropped; freehand needs 2+ points. Toolbar has Undo / Clear and an n/12 counter.
+- Seek protection: with strokes in the draft, a seek (progress bar, timeline pin, keyboard) opens a confirm first — accept clears the draft and moves the comment time to the new moment, decline keeps both. Play with a draft pauses the video back instead of letting strokes float over moving frames.
+- Display: clicking a comment (card or timeline pin) jumps to its second and overlays that comment's drawing; cards carry a small "drawing" badge on client and editor side. Saved-drawing overlays are always pointer-events: none.
+
+Tested, passed:
+
+- API matrix (node script): valid drawing 201 with exact round-trip; empty strokes stored as null; comment without drawing stays null; bad brush, bad color, rect with 1 or 3 points, single-point freehand, out-of-bounds and non-numeric coordinates, strokes not an array, 13 strokes, 501 points, oversized drawing (12×500 points) all 400; drawing on TEXT 400; range comment + drawing 201; PATCH (body-only) keeps the drawing; share and editor comment lists carry the drawing; no token or hash leak in responses. The first matrix run failed 14 cases — the script used malformed 21-char client tokens and omitted the required anchor.rect; fixed the script, not the app.
+- Browser (Playwright, system Chrome; fresh project per run, deleted after): arm → freehand + frame + arrow render live; undo drops the last stroke; disarmed overlay computed pointer-events none; posted card shows the drawing badge; clicking the card seeks and re-overlays the strokes; seek-with-draft confirm: accept clears the draft and moves the comment time (0:05 → 0:20), decline keeps draft and time; cancel discards; fullscreen hides the armed overlay and disarms (button back to "Draw on frame"); the overlay box equals the contain-fit content rect within 2px; editor sidebar shows the badge and overlays the drawing on jump, pointer-events none.
+- Portrait video (540×960, generated locally): overlay is narrower than the player box (bars excluded), a vertically drawn stroke keeps x constant at 50% in percent space, overlay stays centered on the frame.
+- 375px viewport: overlay visible and drawable, toolbar wraps within the width, comment box stays on screen, post with drawing 201.
+- `tsc --noEmit` and `next build` clean.
+
 ## Step 4 — video deliverable (2026-12-07)
 
 Done:

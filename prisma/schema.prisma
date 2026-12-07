@@ -64,6 +64,7 @@ model Comment {
   anchorY         Float?
   timeSec         Float?
   endTimeSec      Float?
+  drawing         Json?
   resolvedAt      DateTime?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt

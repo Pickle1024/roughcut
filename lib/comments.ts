@@ -32,6 +32,7 @@ export type ClientComment = {
     timeSec: number | null;
     endTimeSec: number | null;
   };
+  drawing: unknown;
   resolved: boolean;
   own: boolean;
   createdAt: string;
@@ -115,6 +116,7 @@ export function toClientComment(comment: Comment, own: boolean): ClientComment {
       timeSec: comment.timeSec,
       endTimeSec: comment.endTimeSec,
     },
+    drawing: comment.drawing ?? null,
     resolved: comment.resolvedAt !== null,
     own,
     createdAt: comment.createdAt.toISOString(),
@@ -130,4 +132,98 @@ export function validateBody(value: unknown): string | null {
 export function validateAuthorName(value: unknown): string | null {
   const name = asString(value, 60);
   return name.length >= 1 ? name : null;
+}
+
+export const DRAWING_COLORS = ["#ff3b30", "#ff9500", "#ffd60a", "#34c759", "#0a84ff", "#ffffff"] as const;
+export const MAX_DRAWING_STROKES = 12;
+export const MAX_STROKE_POINTS = 500;
+export const MAX_DRAWING_BYTES = 32 * 1024;
+
+export type DrawingBrush = "rect" | "arrow" | "freehand";
+export type DrawingPoint = { x: number; y: number };
+export type DrawingStroke = { brush: DrawingBrush; color: string; points: DrawingPoint[] };
+export type Drawing = { strokes: DrawingStroke[] };
+
+const DRAWING_BRUSHES: readonly DrawingBrush[] = ["rect", "arrow", "freehand"];
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+export type DrawingParseResult = { ok: true; drawing: Drawing | null } | { ok: false };
+
+export function parseDrawing(raw: unknown): DrawingParseResult {
+  if (raw === undefined || raw === null) return { ok: true, drawing: null };
+  if (typeof raw !== "object") return { ok: false };
+  const strokesRaw = (raw as { strokes?: unknown }).strokes;
+  if (!Array.isArray(strokesRaw)) return { ok: false };
+  if (strokesRaw.length === 0) return { ok: true, drawing: null };
+  if (strokesRaw.length > MAX_DRAWING_STROKES) return { ok: false };
+  const strokes: DrawingStroke[] = [];
+  for (const s of strokesRaw) {
+    if (typeof s !== "object" || s === null) return { ok: false };
+    const stroke = s as Record<string, unknown>;
+    const brush = stroke.brush;
+    const color = stroke.color;
+    const pointsRaw = stroke.points;
+    if (typeof brush !== "string" || !DRAWING_BRUSHES.includes(brush as DrawingBrush)) return { ok: false };
+    if (typeof color !== "string" || !DRAWING_COLORS.some((c) => c === color)) return { ok: false };
+    if (!Array.isArray(pointsRaw)) return { ok: false };
+    const min = 2;
+    const max = brush === "freehand" ? MAX_STROKE_POINTS : 2;
+    if (pointsRaw.length < min || pointsRaw.length > max) return { ok: false };
+    const points: DrawingPoint[] = [];
+    for (const p of pointsRaw) {
+      if (typeof p !== "object" || p === null) return { ok: false };
+      const x = asNumber((p as Record<string, unknown>).x);
+      const y = asNumber((p as Record<string, unknown>).y);
+      if (x === null || y === null || x < 0 || x > 100 || y < 0 || y > 100) return { ok: false };
+      points.push({ x: round2(x), y: round2(y) });
+    }
+    strokes.push({ brush: brush as DrawingBrush, color, points });
+  }
+  const drawing: Drawing = { strokes };
+  if (JSON.stringify(drawing).length > MAX_DRAWING_BYTES) return { ok: false };
+  return { ok: true, drawing };
+}
+
+// Keep the shape: drop every other interior point until the count fits, first/last always kept.
+export function decimatePoints(points: DrawingPoint[], target: number): DrawingPoint[] {
+  let pts = points;
+  while (pts.length > target) {
+    const next: DrawingPoint[] = [pts[0]];
+    for (let i = 1; i < pts.length - 1; i += 2) next.push(pts[i]);
+    next.push(pts[pts.length - 1]);
+    pts = next;
+  }
+  return pts;
+}
+
+export function drawingByteSize(strokes: DrawingStroke[]): number {
+  return JSON.stringify({ strokes }).length;
+}
+
+// Append one stroke under the caps: max strokes, max points per stroke, max total bytes.
+// Over-budget strokes are thinned automatically (never an error); a stroke past the stroke
+// count cap is ignored so the oldest strokes survive.
+export function commitDrawingStroke(prev: DrawingStroke[], stroke: DrawingStroke): DrawingStroke[] {
+  if (prev.length >= MAX_DRAWING_STROKES) return prev;
+  let next: DrawingStroke[] = [
+    ...prev,
+    stroke.brush === "freehand" && stroke.points.length > MAX_STROKE_POINTS
+      ? { ...stroke, points: decimatePoints(stroke.points, MAX_STROKE_POINTS) }
+      : stroke,
+  ];
+  while (drawingByteSize(next) > MAX_DRAWING_BYTES) {
+    let thinned = false;
+    next = next.map((s) => {
+      if (s.brush === "freehand" && s.points.length > 8) {
+        thinned = true;
+        return { ...s, points: decimatePoints(s.points, Math.max(Math.floor(s.points.length / 2), 8)) };
+      }
+      return s;
+    });
+    if (!thinned) break;
+  }
+  return next;
 }

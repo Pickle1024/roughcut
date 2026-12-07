@@ -1,13 +1,21 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import DeliverableViewer, {
   fmtTime,
   parseTimeInput,
+  type PendingDrawing,
   type PendingTime,
   type ViewerAnchor,
   type ViewerComment,
 } from "@/components/DeliverableViewer";
+import {
+  commitDrawingStroke,
+  DRAWING_COLORS,
+  MAX_DRAWING_STROKES,
+  type DrawingBrush,
+  type DrawingStroke,
+} from "@/lib/comments";
 
 type ShareDeliverable = {
   id: string;
@@ -56,6 +64,10 @@ export default function ClientShareView({ token }: { token: string }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<{ id: string; body: string } | null>(null);
+  const [draftDrawing, setDraftDrawing] = useState<DrawingStroke[]>([]);
+  const [drawBrush, setDrawBrush] = useState<DrawingBrush>("freehand");
+  const [drawColor, setDrawColor] = useState<string>(DRAWING_COLORS[0]);
+  const [drawArmed, setDrawArmed] = useState(false);
 
   const loadComments = useCallback(
     async (t: string, vid: string) => {
@@ -117,8 +129,34 @@ export default function ClientShareView({ token }: { token: string }) {
     setEndTimeDraft("");
     setEditing(null);
     setError("");
+    setDraftDrawing([]);
+    setDrawArmed(false);
     if (isOld) setModeOn(false);
   }, [versionId, isOld]);
+
+  const pendingDrawing: PendingDrawing | null = useMemo(
+    () =>
+      pendingTime
+        ? { strokes: draftDrawing, brush: drawBrush, color: drawColor, armed: drawArmed }
+        : null,
+    [pendingTime, draftDrawing, drawBrush, drawColor, drawArmed]
+  );
+
+  function onDrawingCommit(stroke: DrawingStroke) {
+    setDraftDrawing((prev) => commitDrawingStroke(prev, stroke));
+  }
+
+  function onSeekWithDraft(newTime: number) {
+    const ok = window.confirm(
+      "The video moved to a different moment. Discard the drawing and comment at the new moment instead?"
+    );
+    if (ok) {
+      setDraftDrawing([]);
+      setDrawArmed(false);
+      setEndTimeDraft("");
+      setPendingTime({ timeSec: newTime, endTimeSec: null });
+    }
+  }
 
   function toggleMode() {
     setModeOn((on) => !on);
@@ -203,6 +241,7 @@ export default function ClientShareView({ token }: { token: string }) {
           authorName: name.trim(),
           body: body.trim(),
           anchor: { timeSec: pendingTime.timeSec, endTimeSec },
+          drawing: draftDrawing.length > 0 ? { strokes: draftDrawing } : undefined,
         }),
       });
       if (res.status === 201) {
@@ -210,6 +249,8 @@ export default function ClientShareView({ token }: { token: string }) {
         setPendingTime(null);
         setEndTimeDraft("");
         setBody("");
+        setDraftDrawing([]);
+        setDrawArmed(false);
         await loadComments(clientToken, versionId);
       } else if (res.status === 409) {
         setError("This version is locked for new comments.");
@@ -354,11 +395,15 @@ export default function ClientShareView({ token }: { token: string }) {
             comments={comments}
             pending={pending}
             pendingTime={pendingTime}
+            pendingDrawing={pendingDrawing}
             modeOn={modeOn}
             format={active.format}
             durationSec={selected.durationSec}
             onPick={onPick}
             onPickTime={onPickTime}
+            onDrawingCommit={onDrawingCommit}
+            onDrawingDisarm={() => setDrawArmed(false)}
+            onSeekWithDraft={onSeekWithDraft}
             emptyHint={
               active.format === "VIDEO" ? (
                 isOld ? (
@@ -366,7 +411,7 @@ export default function ClientShareView({ token }: { token: string }) {
                 ) : (
                   <p className="empty">
                     Turn on comment mode, pause the video where you have feedback, then use the
-                    comment button. Leave the range end empty for a single moment.
+                    comment button. You can draw on the paused frame to point at things.
                   </p>
                 )
               ) : isOld ? (
@@ -464,6 +509,60 @@ export default function ClientShareView({ token }: { token: string }) {
             Comment at {fmtTime(pendingTime.timeSec)}
             {pendingTime.endTimeSec !== null ? ` – ${fmtTime(pendingTime.endTimeSec)}` : ""}
           </p>
+          <div className="draw-toolbar">
+            <button
+              type="button"
+              className={drawArmed ? "primary btn-sm" : "ghost btn-sm"}
+              onClick={() => setDrawArmed((a) => !a)}
+              title="While drawing, the player controls are covered. Stop drawing to use them."
+            >
+              {drawArmed ? "Stop drawing" : "Draw on frame"}
+            </button>
+            {drawArmed && (
+              <span className="draw-tools">
+                {(["rect", "arrow", "freehand"] as DrawingBrush[]).map((b) => (
+                  <button
+                    key={b}
+                    type="button"
+                    className={drawBrush === b ? "ghost btn-sm active" : "ghost btn-sm"}
+                    onClick={() => setDrawBrush(b)}
+                    title={b === "rect" ? "Drag to draw a frame" : b === "arrow" ? "Drag to draw an arrow" : "Draw freely"}
+                  >
+                    {b === "rect" ? "Frame" : b === "arrow" ? "Arrow" : "Free"}
+                  </button>
+                ))}
+                {DRAWING_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    className={drawColor === c ? "swatch active" : "swatch"}
+                    style={{ background: c }}
+                    onClick={() => setDrawColor(c)}
+                    aria-label={`Draw in ${c}`}
+                  />
+                ))}
+              </span>
+            )}
+            <span className="draw-count">
+              {draftDrawing.length}/{MAX_DRAWING_STROKES}
+            </span>
+            <button
+              type="button"
+              className="ghost btn-sm"
+              disabled={draftDrawing.length === 0}
+              onClick={() => setDraftDrawing((d) => d.slice(0, -1))}
+            >
+              Undo
+            </button>
+            <button
+              type="button"
+              className="ghost btn-sm"
+              disabled={draftDrawing.length === 0}
+              onClick={() => setDraftDrawing([])}
+            >
+              Clear
+            </button>
+          </div>
           {pendingTime.endTimeSec === null && (
             <label className="end-time-row">
               <span>Range end (optional)</span>
@@ -496,6 +595,8 @@ export default function ClientShareView({ token }: { token: string }) {
               onClick={() => {
                 setPendingTime(null);
                 setEndTimeDraft("");
+                setDraftDrawing([]);
+                setDrawArmed(false);
               }}
             >
               Cancel

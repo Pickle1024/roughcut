@@ -2,6 +2,7 @@ import { prisma } from "@/lib/db";
 import { apiLog } from "@/lib/log";
 import {
   parseAnchor,
+  parseDrawing,
   parseVideoAnchor,
   toClientComment,
   validateAuthorName,
@@ -9,6 +10,7 @@ import {
   validateVideoAnchor,
 } from "@/lib/comments";
 import { clientTokenFromRequest, hashClientToken } from "@/lib/token";
+import type { Drawing } from "@/lib/comments";
 
 type RouteProps = {
   params: Promise<{ token: string; versionId: string }>;
@@ -86,8 +88,13 @@ export async function POST(request: Request, { params }: RouteProps): Promise<Re
     anchorY?: number;
     timeSec?: number;
     endTimeSec?: number | null;
+    drawing?: Drawing;
   };
   if (format === "TEXT" || format === "HTML") {
+    if (body.drawing !== undefined && body.drawing !== null) {
+      apiLog("/api/share/:token/versions/:id/comments", "POST", 400, "drawing on non-video comment");
+      return Response.json({ status: "drawing_not_supported" }, { status: 400 });
+    }
     const parsed = parseAnchor(body.anchor);
     if (!parsed) {
       apiLog("/api/share/:token/versions/:id/comments", "POST", 400, "anchor does not match format");
@@ -105,7 +112,13 @@ export async function POST(request: Request, { params }: RouteProps): Promise<Re
       apiLog("/api/share/:token/versions/:id/comments", "POST", 400, "anchor does not match format");
       return Response.json({ status: "invalid_anchor" }, { status: 400 });
     }
+    const drawing = parseDrawing(body.drawing);
+    if (!drawing.ok) {
+      apiLog("/api/share/:token/versions/:id/comments", "POST", 400, "invalid drawing");
+      return Response.json({ status: "invalid_drawing" }, { status: 400 });
+    }
     anchorData = { timeSec: parsed.timeSec, endTimeSec: parsed.endTimeSec };
+    if (drawing.drawing) anchorData.drawing = drawing.drawing;
   }
 
   const archived = await prisma.version.count({

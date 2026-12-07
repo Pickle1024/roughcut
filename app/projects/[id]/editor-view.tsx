@@ -19,7 +19,7 @@ type EditorProject = {
   deliverables: EditorDeliverable[];
 };
 
-type EditorComment = ViewerComment & { versionId: string; versionNumber: number };
+type EditorComment = ViewerComment & { versionId: string; versionNumber: number; drawing?: unknown };
 
 const FORMAT_RULES = {
   TEXT: { accept: ".md,.markdown", ext: /\.(md|markdown)$/i, maxBytes: 2 * 1024 * 1024, sizeLabel: "max 2 MB", label: ".md" },

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { Drawing, DrawingBrush, DrawingPoint, DrawingStroke } from "@/lib/comments";
 
 export type ViewerAnchor = {
   path: string;
@@ -22,6 +23,7 @@ export type ViewerComment = {
     timeSec?: number | null;
     endTimeSec?: number | null;
   };
+  drawing?: unknown;
   resolved?: boolean;
 };
 
@@ -50,11 +52,22 @@ type Rect = { left: number; top: number; width: number; height: number };
 
 export type PendingTime = { timeSec: number; endTimeSec: number | null };
 
+export type PendingDrawing = {
+  strokes: DrawingStroke[];
+  brush: DrawingBrush;
+  color: string;
+  armed: boolean;
+};
+
+const MIN_POINT_DIST = 0.5;
+const SEEK_SLACK_SEC = 0.25;
+
 type Props<TComment extends ViewerComment> = {
   fileUrl: string;
   comments: TComment[];
   pending?: ViewerAnchor | null;
   pendingTime?: PendingTime | null;
+  pendingDrawing?: PendingDrawing | null;
   modeOn: boolean;
   format: "TEXT" | "HTML" | "VIDEO";
   durationSec?: number | null;
@@ -62,6 +75,9 @@ type Props<TComment extends ViewerComment> = {
   cardActions?: (comment: TComment) => ReactNode;
   onPick?: (anchor: ViewerAnchor) => void;
   onPickTime?: (timeSec: number) => void;
+  onDrawingCommit?: (stroke: DrawingStroke) => void;
+  onDrawingDisarm?: () => void;
+  onSeekWithDraft?: (timeSec: number) => void;
 };
 
 export default function DeliverableViewer<TComment extends ViewerComment>({
@@ -69,6 +85,7 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
   comments,
   pending,
   pendingTime,
+  pendingDrawing,
   modeOn,
   format,
   durationSec,
@@ -76,10 +93,14 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
   cardActions,
   onPick,
   onPickTime,
+  onDrawingCommit,
+  onDrawingDisarm,
+  onSeekWithDraft,
 }: Props<TComment>) {
   const viewerRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const commentsRef = useRef(comments);
   const modeRef = useRef(modeOn);
   const [rects, setRects] = useState<Record<string, Rect>>({});
@@ -87,6 +108,32 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
   const [videoDuration, setVideoDuration] = useState(0);
   const [videoPaused, setVideoPaused] = useState(true);
   const [videoTime, setVideoTime] = useState(0);
+  const [contentRect, setContentRect] = useState<Rect | null>(null);
+  const [videoSize, setVideoSize] = useState<{ w: number; h: number } | null>(null);
+  const [inProgress, setInProgress] = useState<DrawingStroke | null>(null);
+  const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+
+  const draftRef = useRef(pendingDrawing);
+  const pendingTimeRef = useRef(pendingTime);
+  const inProgressRef = useRef(inProgress);
+  const seekCbRef = useRef(onSeekWithDraft);
+  const disarmCbRef = useRef(onDrawingDisarm);
+  useEffect(() => {
+    draftRef.current = pendingDrawing;
+  }, [pendingDrawing]);
+  useEffect(() => {
+    pendingTimeRef.current = pendingTime;
+  }, [pendingTime]);
+  useEffect(() => {
+    inProgressRef.current = inProgress;
+  }, [inProgress]);
+  useEffect(() => {
+    seekCbRef.current = onSeekWithDraft;
+  }, [onSeekWithDraft]);
+  useEffect(() => {
+    disarmCbRef.current = onDrawingDisarm;
+  }, [onDrawingDisarm]);
 
   useEffect(() => {
     commentsRef.current = comments;
@@ -161,6 +208,90 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
     );
   }, [comments, format]);
 
+  function updateContentRect() {
+    const video = videoRef.current;
+    const wrap = video?.parentElement;
+    if (!video || !wrap) return;
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    if (!vw || !vh) {
+      setContentRect(null);
+      setVideoSize(null);
+      return;
+    }
+    const box = video.getBoundingClientRect();
+    const wrapBox = wrap.getBoundingClientRect();
+    const scale = Math.min(box.width / vw, box.height / vh);
+    const w = vw * scale;
+    const h = vh * scale;
+    setContentRect({
+      left: box.left - wrapBox.left + (box.width - w) / 2,
+      top: box.top - wrapBox.top + (box.height - h) / 2,
+      width: w,
+      height: h,
+    });
+    setVideoSize({ w: vw, h: vh });
+  }
+
+  useEffect(() => {
+    if (format !== "VIDEO") return;
+    const video = videoRef.current;
+    if (!video) return;
+    const ro = new ResizeObserver(() => updateContentRect());
+    ro.observe(video);
+    window.addEventListener("resize", updateContentRect);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", updateContentRect);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [format]);
+
+  useEffect(() => {
+    if (format !== "VIDEO") return;
+    function onFsChange() {
+      const fs = document.fullscreenElement !== null;
+      setFullscreen(fs);
+      if (fs) {
+        setInProgress(null);
+        disarmCbRef.current?.();
+      }
+    }
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, [format]);
+
+  useEffect(() => {
+    if (format !== "VIDEO") return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    function handleSeeked() {
+      const draft = draftRef.current;
+      const pt = pendingTimeRef.current;
+      if (!draft || draft.strokes.length === 0 || !pt) return;
+      const t = videoRef.current?.currentTime ?? 0;
+      if (Math.abs(t - pt.timeSec) <= SEEK_SLACK_SEC) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => seekCbRef.current?.(t), 300);
+    }
+    function handlePlay() {
+      const hasDraft = (draftRef.current?.strokes.length ?? 0) > 0 || inProgressRef.current !== null;
+      if (hasDraft) videoRef.current?.pause();
+    }
+    const video = videoRef.current;
+    if (!video) return;
+    video.addEventListener("seeked", handleSeeked);
+    video.addEventListener("play", handlePlay);
+    return () => {
+      video.removeEventListener("seeked", handleSeeked);
+      video.removeEventListener("play", handlePlay);
+      if (timer) clearTimeout(timer);
+    };
+  }, [format]);
+
+  useEffect(() => {
+    if (pendingDrawing) setActiveCommentId(null);
+  }, [pendingDrawing]);
+
   function jumpTo(comment: TComment) {
     if (format === "VIDEO") {
       const video = videoRef.current;
@@ -168,6 +299,7 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
         video.currentTime = comment.anchor.timeSec;
         video.pause();
       }
+      setActiveCommentId(comment.id);
       return;
     }
     const rect = rects[comment.anchor.path];
@@ -257,6 +389,7 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
             >
               <div className="meta">
                 {c.authorName}
+                {c.drawing ? <span className="resolved-badge">drawing</span> : null}
                 {c.resolved && <span className="resolved-badge">resolved</span>}
               </div>
               {label && <div className="quote time">{label}</div>}
@@ -271,6 +404,74 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
   );
 
   if (format === "VIDEO") {
+    const draftStrokes = pendingDrawing?.strokes ?? [];
+    const savedActive = activeCommentId ? comments.find((c) => c.id === activeCommentId) ?? null : null;
+    const savedDrawing = pendingDrawing ? null : parseStoredDrawing(savedActive?.drawing);
+    const savedStrokes = savedDrawing?.strokes ?? [];
+    const showOverlay =
+      !fullscreen &&
+      contentRect !== null &&
+      videoSize !== null &&
+      (Boolean(pendingDrawing?.armed) || draftStrokes.length > 0 || inProgress !== null || savedStrokes.length > 0);
+    const svgStrokes: DrawingStroke[] = pendingDrawing
+      ? inProgress
+        ? [...draftStrokes, inProgress]
+        : draftStrokes
+      : savedStrokes;
+
+    function svgPoint(e: React.PointerEvent<SVGSVGElement>): DrawingPoint | null {
+      const svg = svgRef.current;
+      if (!svg) return null;
+      const box = svg.getBoundingClientRect();
+      if (box.width === 0 || box.height === 0) return null;
+      const x = ((e.clientX - box.left) / box.width) * 100;
+      const y = ((e.clientY - box.top) / box.height) * 100;
+      return {
+        x: Math.min(Math.max(Math.round(x * 100) / 100, 0), 100),
+        y: Math.min(Math.max(Math.round(y * 100) / 100, 0), 100),
+      };
+    }
+
+    function onPointerDown(e: React.PointerEvent<SVGSVGElement>) {
+      const pd = pendingDrawing;
+      if (!pd?.armed || fullscreen) return;
+      const p = svgPoint(e);
+      if (!p) return;
+      e.preventDefault();
+      svgRef.current?.setPointerCapture(e.pointerId);
+      setInProgress(
+        pd.brush === "freehand"
+          ? { brush: pd.brush, color: pd.color, points: [p] }
+          : { brush: pd.brush, color: pd.color, points: [p, p] }
+      );
+    }
+
+    function onPointerMove(e: React.PointerEvent<SVGSVGElement>) {
+      if (!inProgress || fullscreen) return;
+      const p = svgPoint(e);
+      if (!p) return;
+      if (inProgress.brush === "freehand") {
+        const last = inProgress.points[inProgress.points.length - 1];
+        if (Math.hypot(p.x - last.x, p.y - last.y) < MIN_POINT_DIST) return;
+        setInProgress({ ...inProgress, points: [...inProgress.points, p] });
+      } else {
+        setInProgress({ ...inProgress, points: [inProgress.points[0], p] });
+      }
+    }
+
+    function onPointerUp() {
+      const cur = inProgress;
+      if (!cur) return;
+      setInProgress(null);
+      if (cur.brush === "freehand") {
+        if (cur.points.length < 2) return;
+      } else {
+        const [a, b] = cur.points;
+        if (Math.hypot(b.x - a.x, b.y - a.y) < MIN_POINT_DIST) return;
+      }
+      onDrawingCommit?.(cur);
+    }
+
     return (
       <div className="main">
         <div className="viewer">
@@ -283,6 +484,7 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
               onLoadedMetadata={(e) => {
                 const d = e.currentTarget.duration;
                 if (Number.isFinite(d) && d > 0) setVideoDuration(d);
+                updateContentRect();
               }}
               onPlay={() => setVideoPaused(false)}
               onPause={(e) => {
@@ -293,6 +495,29 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
                 if (videoRef.current?.paused) setVideoTime(e.currentTarget.currentTime);
               }}
             />
+            {showOverlay && contentRect && videoSize && (
+              <svg
+                ref={svgRef}
+                className={pendingDrawing?.armed ? "draw-overlay armed" : "draw-overlay"}
+                viewBox={`0 0 ${videoSize.w} ${videoSize.h}`}
+                preserveAspectRatio="none"
+                style={{
+                  left: contentRect.left,
+                  top: contentRect.top,
+                  width: contentRect.width,
+                  height: contentRect.height,
+                  pointerEvents: pendingDrawing?.armed ? "auto" : "none",
+                }}
+                onPointerDown={onPointerDown}
+                onPointerMove={onPointerMove}
+                onPointerUp={onPointerUp}
+                onPointerCancel={() => setInProgress(null)}
+              >
+                {svgStrokes.map((s, i) => (
+                  <StrokeShape key={i} stroke={s} vw={videoSize.w} vh={videoSize.h} unit={videoSize.w / contentRect.width} />
+                ))}
+              </svg>
+            )}
             {dur > 0 && (
               <div className="timeline" aria-label="Comment timeline">
                 {comments.map((c) => timelinePin(c))}
@@ -403,4 +628,73 @@ function parseAnchor(raw: unknown): ViewerAnchor | null {
     return null;
   }
   return { path, text, xPct, yPct, rect: { left, top, width, height } };
+}
+
+// Stored drawings were validated server-side at write time; this only guards the shape.
+function parseStoredDrawing(raw: unknown): Drawing | null {
+  if (!raw || typeof raw !== "object") return null;
+  if (!Array.isArray((raw as { strokes?: unknown }).strokes)) return null;
+  return raw as Drawing;
+}
+
+const STROKE_PX = 3;
+const ARROW_HEAD_PX = 13;
+
+function StrokeShape({
+  stroke,
+  vw,
+  vh,
+  unit,
+}: {
+  stroke: DrawingStroke;
+  vw: number;
+  vh: number;
+  unit: number;
+}) {
+  const X = (p: DrawingPoint) => (p.x / 100) * vw;
+  const Y = (p: DrawingPoint) => (p.y / 100) * vh;
+  const sw = STROKE_PX * unit;
+  if (stroke.brush === "rect") {
+    const [a, b] = stroke.points;
+    return (
+      <rect
+        x={Math.min(X(a), X(b))}
+        y={Math.min(Y(a), Y(b))}
+        width={Math.abs(X(b) - X(a))}
+        height={Math.abs(Y(b) - Y(a))}
+        fill="none"
+        stroke={stroke.color}
+        strokeWidth={sw}
+        rx={2 * unit}
+      />
+    );
+  }
+  if (stroke.brush === "arrow") {
+    const [a, b] = stroke.points;
+    const x0 = X(a);
+    const y0 = Y(a);
+    const x1 = X(b);
+    const y1 = Y(b);
+    const head = ARROW_HEAD_PX * unit;
+    const angle = Math.atan2(y1 - y0, x1 - x0);
+    const a1 = angle + Math.PI * 0.82;
+    const a2 = angle - Math.PI * 0.82;
+    const barbs = `${x1 + head * Math.cos(a1)},${y1 + head * Math.sin(a1)} ${x1 + head * Math.cos(a2)},${y1 + head * Math.sin(a2)}`;
+    return (
+      <g>
+        <line x1={x0} y1={y0} x2={x1} y2={y1} stroke={stroke.color} strokeWidth={sw} strokeLinecap="round" />
+        <polygon points={`${x1},${y1} ${barbs}`} fill={stroke.color} />
+      </g>
+    );
+  }
+  return (
+    <polyline
+      points={stroke.points.map((p) => `${X(p)},${Y(p)}`).join(" ")}
+      fill="none"
+      stroke={stroke.color}
+      strokeWidth={sw}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  );
 }

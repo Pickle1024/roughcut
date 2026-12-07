@@ -78,6 +78,23 @@ body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #11
 .tl-pin.resolved { background: #9ca3af; }
 .tl-pin.range.resolved { background: #d1d5db; border-color: #9ca3af; }
 .tl-capture { margin-top: 4px; }
+.draw-overlay {
+  position: absolute; z-index: 4; touch-action: none;
+  pointer-events: none; overflow: visible;
+}
+.draw-overlay.armed {
+  pointer-events: auto; cursor: crosshair;
+  outline: 2px dashed rgba(245, 158, 11, 0.9); outline-offset: 3px;
+}
+.draw-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+.draw-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.draw-toolbar .btn-sm.active { border-color: #111827; color: #111827; font-weight: 600; }
+.draw-toolbar .swatch {
+  width: 20px; height: 20px; border-radius: 50%;
+  border: 2px solid #d1d5db; cursor: pointer; padding: 0; flex: none;
+}
+.draw-toolbar .swatch.active { border-color: #111827; box-shadow: 0 0 0 2px #fff inset; }
+.draw-count { font-size: 11px; color: #6b7280; }
 .end-time-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #6b7280; margin-bottom: 8px; }
 .end-time-row span { white-space: nowrap; }
 .end-time-row input {
