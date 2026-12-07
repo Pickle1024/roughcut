@@ -1,14 +1,20 @@
 "use client";
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import DeliverableViewer, { type ViewerAnchor, type ViewerComment } from "@/components/DeliverableViewer";
+import DeliverableViewer, {
+  fmtTime,
+  parseTimeInput,
+  type PendingTime,
+  type ViewerAnchor,
+  type ViewerComment,
+} from "@/components/DeliverableViewer";
 
 type ShareDeliverable = {
   id: string;
   name: string;
   format: "TEXT" | "HTML" | "VIDEO";
   position: number;
-  versions: { id: string; number: number; note: string | null; approvedAt: string | null; createdAt: string }[];
+  versions: { id: string; number: number; note: string | null; approvedAt: string | null; durationSec: number | null; createdAt: string }[];
   latestVersionId: string | null;
   unresolved: number;
 };
@@ -44,6 +50,8 @@ export default function ClientShareView({ token }: { token: string }) {
   const [name, setName] = useState("");
   const [body, setBody] = useState("");
   const [pending, setPending] = useState<ViewerAnchor | null>(null);
+  const [pendingTime, setPendingTime] = useState<PendingTime | null>(null);
+  const [endTimeDraft, setEndTimeDraft] = useState("");
   const [modeOn, setModeOn] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -105,6 +113,8 @@ export default function ClientShareView({ token }: { token: string }) {
 
   useEffect(() => {
     setPending(null);
+    setPendingTime(null);
+    setEndTimeDraft("");
     setEditing(null);
     setError("");
     if (isOld) setModeOn(false);
@@ -116,6 +126,13 @@ export default function ClientShareView({ token }: { token: string }) {
 
   function onPick(anchor: ViewerAnchor) {
     setPending(anchor);
+    setBody("");
+    setError("");
+  }
+
+  function onPickTime(timeSec: number) {
+    setPendingTime({ timeSec, endTimeSec: null });
+    setEndTimeDraft("");
     setBody("");
     setError("");
   }
@@ -142,6 +159,56 @@ export default function ClientShareView({ token }: { token: string }) {
       if (res.status === 201) {
         localStorage.setItem("roughcut:name", name.trim());
         setPending(null);
+        setBody("");
+        await loadComments(clientToken, versionId);
+      } else if (res.status === 409) {
+        setError("This version is locked for new comments.");
+      } else {
+        setError("Could not save the comment. Try again.");
+      }
+    } catch {
+      setError("Could not save the comment. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitTime(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!pendingTime || !versionId || !clientToken) return;
+    if (!name.trim() || !body.trim()) {
+      setError("Name and comment are both required.");
+      return;
+    }
+    let endTimeSec: number | null = null;
+    if (endTimeDraft.trim()) {
+      const parsed = parseTimeInput(endTimeDraft);
+      if (parsed === null) {
+        setError("Use a time like 0:12 or 1:02.");
+        return;
+      }
+      if (parsed <= pendingTime.timeSec) {
+        setError("The end must come after the start.");
+        return;
+      }
+      endTimeSec = parsed;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch(`/api/share/${token}/versions/${versionId}/comments`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-roughcut-token": clientToken },
+        body: JSON.stringify({
+          authorName: name.trim(),
+          body: body.trim(),
+          anchor: { timeSec: pendingTime.timeSec, endTimeSec },
+        }),
+      });
+      if (res.status === 201) {
+        localStorage.setItem("roughcut:name", name.trim());
+        setPendingTime(null);
+        setEndTimeDraft("");
         setBody("");
         await loadComments(clientToken, versionId);
       } else if (res.status === 409) {
@@ -286,10 +353,23 @@ export default function ClientShareView({ token }: { token: string }) {
             fileUrl={`/api/share/${token}/versions/${selected.id}/file`}
             comments={comments}
             pending={pending}
+            pendingTime={pendingTime}
             modeOn={modeOn}
+            format={active.format}
+            durationSec={selected.durationSec}
             onPick={onPick}
+            onPickTime={onPickTime}
             emptyHint={
-              isOld ? (
+              active.format === "VIDEO" ? (
+                isOld ? (
+                  <p className="empty">Comments on this version are closed.</p>
+                ) : (
+                  <p className="empty">
+                    Turn on comment mode, pause the video where you have feedback, then use the
+                    comment button. Leave the range end empty for a single moment.
+                  </p>
+                )
+              ) : isOld ? (
                 <p className="empty">Comments on this version are closed.</p>
               ) : (
                 <p className="empty">
@@ -370,6 +450,54 @@ export default function ClientShareView({ token }: { token: string }) {
           {error && <p className="err">{error}</p>}
           <div className="row">
             <button type="button" className="ghost" onClick={() => setPending(null)}>
+              Cancel
+            </button>
+            <button type="submit" className="primary" disabled={busy}>
+              Post
+            </button>
+          </div>
+        </form>
+      )}
+      {pendingTime && !isOld && (
+        <form className="comment-box" onSubmit={submitTime}>
+          <p className="on">
+            Comment at {fmtTime(pendingTime.timeSec)}
+            {pendingTime.endTimeSec !== null ? ` – ${fmtTime(pendingTime.endTimeSec)}` : ""}
+          </p>
+          {pendingTime.endTimeSec === null && (
+            <label className="end-time-row">
+              <span>Range end (optional)</span>
+              <input
+                value={endTimeDraft}
+                onChange={(e) => setEndTimeDraft(e.target.value)}
+                placeholder={`e.g. ${fmtTime(Math.min(pendingTime.timeSec + 7, 359940))}`}
+                maxLength={12}
+              />
+            </label>
+          )}
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Your name"
+            maxLength={60}
+          />
+          <textarea
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+            placeholder="Write your feedback…"
+            maxLength={2000}
+            autoFocus
+          />
+          {error && <p className="err">{error}</p>}
+          <div className="row">
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => {
+                setPendingTime(null);
+                setEndTimeDraft("");
+              }}
+            >
               Cancel
             </button>
             <button type="submit" className="primary" disabled={busy}>

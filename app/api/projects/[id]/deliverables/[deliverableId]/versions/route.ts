@@ -5,15 +5,19 @@ import { verifyEditor } from "@/lib/auth";
 import { sanitizeOriginalName, writeVersionFile, deleteVersionFile } from "@/lib/storage";
 import { validateNote } from "@/lib/projects";
 import { checkExternalLinks } from "@/lib/link-check";
+import { parseMp4DurationSec, parseMp4VideoCodec } from "@/lib/video-meta";
 
 type FormatRule = {
   extension: string;
   maxBytes: number;
 };
 
+const MULTIPART_OVERHEAD_BYTES = 128 * 1024;
+
 const FORMAT_RULES: Record<string, FormatRule> = {
   TEXT: { extension: ".md", maxBytes: 2 * 1024 * 1024 },
   HTML: { extension: ".html", maxBytes: 25 * 1024 * 1024 },
+  VIDEO: { extension: ".mp4", maxBytes: 200 * 1024 * 1024 },
 };
 
 type RouteProps = {
@@ -37,6 +41,11 @@ export async function POST(request: Request, { params }: RouteProps): Promise<Re
   if (!rule) {
     apiLog("/api/projects/:id/deliverables/:id/versions", "POST", 400, "format not supported yet");
     return Response.json({ status: "format_not_supported" }, { status: 400 });
+  }
+  const declaredLength = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declaredLength) && declaredLength > rule.maxBytes + MULTIPART_OVERHEAD_BYTES) {
+    apiLog("/api/projects/:id/deliverables/:id/versions", "POST", 413, "declared too large");
+    return Response.json({ status: "too_large" }, { status: 413 });
   }
 
   let form: FormData;
@@ -73,33 +82,54 @@ export async function POST(request: Request, { params }: RouteProps): Promise<Re
   }
 
   let warnings: string[] = [];
-  let content: string;
-  if (deliverable.format === "TEXT") {
-    content = buffer.toString("utf8").replace(/^\uFEFF/, "");
-    if (!content.trim()) {
-      apiLog("/api/projects/:id/deliverables/:id/versions", "POST", 400, "empty file");
-      return Response.json({ status: "empty_file" }, { status: 400 });
+  let data: Buffer;
+  let durationSec: number | null = null;
+  if (deliverable.format === "VIDEO") {
+    if (buffer.subarray(4, 8).toString("latin1") !== "ftyp") {
+      apiLog("/api/projects/:id/deliverables/:id/versions", "POST", 400, "not mp4");
+      return Response.json({ status: "not_mp4" }, { status: 400 });
     }
-  } else {
-    content = buffer.toString("utf8").replace(/^\uFEFF/, "");
-    if (!/<html[\s>]|<!doctype\s+html/i.test(content)) {
-      apiLog("/api/projects/:id/deliverables/:id/versions", "POST", 400, "not html");
-      return Response.json({ status: "not_html" }, { status: 400 });
-    }
-    const check = checkExternalLinks(content);
-    if (check.blocked.length > 0) {
+    const codec = parseMp4VideoCodec(buffer);
+    if (codec !== "avc1") {
       apiLog(
         "/api/projects/:id/deliverables/:id/versions",
         "POST",
-        422,
-        `${check.blocked.length} external link(s)`
+        400,
+        `unsupported codec: ${codec ?? "none"}`
       );
-      return Response.json({ status: "external_links", urls: check.blocked }, { status: 422 });
+      return Response.json({ status: "codec_unsupported" }, { status: 400 });
     }
-    warnings = check.warnings;
+    data = buffer;
+    durationSec = parseMp4DurationSec(buffer);
+  } else {
+    let content: string;
+    if (deliverable.format === "TEXT") {
+      content = buffer.toString("utf8").replace(/^\uFEFF/, "");
+      if (!content.trim()) {
+        apiLog("/api/projects/:id/deliverables/:id/versions", "POST", 400, "empty file");
+        return Response.json({ status: "empty_file" }, { status: 400 });
+      }
+    } else {
+      content = buffer.toString("utf8").replace(/^\uFEFF/, "");
+      if (!/<html[\s>]|<!doctype\s+html/i.test(content)) {
+        apiLog("/api/projects/:id/deliverables/:id/versions", "POST", 400, "not html");
+        return Response.json({ status: "not_html" }, { status: 400 });
+      }
+      const check = checkExternalLinks(content);
+      if (check.blocked.length > 0) {
+        apiLog(
+          "/api/projects/:id/deliverables/:id/versions",
+          "POST",
+          422,
+          `${check.blocked.length} external link(s)`
+        );
+        return Response.json({ status: "external_links", urls: check.blocked }, { status: 422 });
+      }
+      warnings = check.warnings;
+    }
+    data = Buffer.from(content, "utf8");
   }
 
-  const data = Buffer.from(content, "utf8");
   const filePath = await writeVersionFile(id, rule.extension, data);
   try {
     const version = await prisma.$transaction(async (tx) => {
@@ -114,6 +144,7 @@ export async function POST(request: Request, { params }: RouteProps): Promise<Re
           filePath,
           byteSize: data.byteLength,
           note,
+          durationSec,
           deliverableId: deliverable.id,
         },
       });
@@ -122,7 +153,7 @@ export async function POST(request: Request, { params }: RouteProps): Promise<Re
       "/api/projects/:id/deliverables/:id/versions",
       "POST",
       201,
-      `${deliverable.format.toLowerCase()} v${version.number}`
+      `${deliverable.format.toLowerCase()} v${version.number}${durationSec !== null ? ` ${durationSec.toFixed(1)}s` : ""}`
     );
     return Response.json(
       {
@@ -132,6 +163,7 @@ export async function POST(request: Request, { params }: RouteProps): Promise<Re
           fileName: version.fileName,
           byteSize: version.byteSize,
           note: version.note,
+          durationSec: version.durationSec,
           createdAt: version.createdAt.toISOString(),
         },
         warnings,

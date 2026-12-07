@@ -36,13 +36,13 @@ Docker Compose contains the Next.js app, PostgreSQL, and the files volume. The t
 
 ## Responsibilities
 
-- **Editor workspace** — password-protected dashboard where the editor creates projects, adds deliverables (name + format + order, max 12 per project), uploads versions with a short note, resolves comments, and resets the share link.
+- **Editor workspace** — password-protected dashboard where the editor creates projects, adds deliverables (name + format + order, max 12 per project), uploads versions with a short note (video uploads are stored raw, must be H.264/avc1, duration read from the mp4 header), resolves comments, and resets the share link.
 - **Client page** — no-login page behind a share token where the client views each deliverable's latest version (older versions read-only via a dropdown), pins comments to elements or timestamps, and approves.
 - **Sandboxed iframe** — renders the uploaded HTML (or converted text deliverable) with `sandbox="allow-scripts"` and no other privileges; reports click positions to the parent via postMessage and receives jump-to-anchor commands back, with all messages treated as untrusted UI hints, never as data.
 - **Next.js app** — the only writer of state: validates every request (anchor shape by format, version lock, tokens), enforces the three-tier external-link rule at upload, and serves files with a sandboxing CSP header.
 - **Prisma** — typed query layer over the four tables; carries no business rules.
 - **PostgreSQL** — single source of truth for projects, deliverables, versions, comments, and tokens.
-- **Storage module + volume** — stores original uploads only (`.md` / `.html` / `.mp4`) under per-project directories; text-to-HTML conversion and overlay injection happen at serve time, and all file I/O goes through this one module.
+- **Storage module + volume** — stores original uploads only (`.md` / `.html` / `.mp4`) under per-project directories; text-to-HTML conversion and overlay injection happen at serve time, video is streamed with Range support, and all file I/O goes through this one module.
 
 ## API (v1)
 
@@ -63,8 +63,8 @@ Editor routes authenticate with a session cookie (single password); client route
 | POST | `/api/projects/:id/deliverables` | 201, deliverable JSON `{ name, format }`; appended at the end of the tab order | 400 invalid name/format or over the 12-per-project limit, 401, 404, 409 duplicate name |
 | PATCH | `/api/projects/:id/deliverables/:deliverableId` | 200, deliverable JSON; accepts `{ name?, move?: "up"\|"down" }` — format is immutable | 400, 401, 404, 409 duplicate name |
 | DELETE | `/api/projects/:id/deliverables/:deliverableId` | 204; versions and comments cascade, then the versions' files are removed from the volume | 401, 404 |
-| POST | `/api/projects/:id/deliverables/:deliverableId/versions` | 201, version JSON; multipart file + optional `note` (≤500 chars, multiline); rules depend on the deliverable's format | 400 bad file, 401, 404, 413 too large, 422 external links rejected (URL list in body) |
-| GET | `/api/projects/:id/comments` | JSON list, filterable by status and version | 401, 404 |
+| POST | `/api/projects/:id/deliverables/:deliverableId/versions` | 201, version JSON; multipart file + optional `note` (≤500 chars, multiline); rules depend on the deliverable's format: TEXT `.md`/`.markdown` ≤2 MB, HTML `.html` ≤25 MB with external-link check, VIDEO `.mp4` ≤200 MB (ftyp + avc1 codec sniffed, duration parsed from the mvhd box) | 400 bad file or non-H.264 codec, 401, 404, 413 too large, 422 external links rejected (URL list in body) |
+| GET | `/api/projects/:id/comments` | JSON list, filterable by status and version; video comments carry `timeSec` / `endTimeSec` | 401, 404 |
 | PATCH | `/api/comments/:id` | 200, comment JSON (`resolved` set/unset — works on archived versions) | 400, 401, 404 |
 | POST | `/api/versions/:id/reopen` | 200, version JSON (`approvedAt` cleared) | 401, 404, 409 not latest or not locked |
 | GET | `/api/versions/:id/file` | file stream with sandbox CSP headers (converted text / injected HTML / mp4 with Range support, 206 Partial Content) | 401, 404 |
@@ -81,7 +81,7 @@ Editor routes authenticate with a session cookie (single password); client route
 | DELETE | `/api/share/:token/comments/:id` | 204; only the commenter's own unresolved comments | 404, 409 version approved or superseded |
 | POST | `/api/share/:token/versions/:versionId/approve` | 200, version JSON (`approvedAt` set, version locked) | 404, 409 already approved or not the latest version |
 
-Comment and anchor validation (format match: element fields for text/HTML, time fields for video; bounds, path length/depth) happens server-side on every write, per the Responsibilities section; approving with unresolved comments is allowed and counted server-side. A version with a newer sibling is archived: client writes on it — comment, edit, delete, approve — return 409, and the editor can only reopen the latest version.
+Comment and anchor validation (format match: element fields for text/HTML, time fields for video with bounds against the version's duration; path length/depth; end after start) happens server-side on every write, per the Responsibilities section; approving with unresolved comments is allowed and counted server-side. A version with a newer sibling is archived: client writes on it — comment, edit, delete, approve — return 409, and the editor can only reopen the latest version.
 
 ## Key flows
 
@@ -118,7 +118,7 @@ sequenceDiagram
     participant S as Storage module + volume
     participant P as Client page
 
-    E->>A: POST /api/projects/:id/deliverables/:kind/versions (multipart)
+    E->>A: POST /api/projects/:id/deliverables/:deliverableId/versions (multipart)
     A->>A: external-link check (three tiers) — 422 with URL list on rejection
     A->>S: write file to temp path, then final location
     A->>A: insert Version (number = previous + 1)
@@ -189,6 +189,7 @@ Deliverables are created by the editor with a name unique per project (database 
 
 ## Failure cases
 
+- **An H.265/HEVC MP4 is uploaded** — The upload route walks the moov box to the video track's sample entry and accepts only `avc1`; anything else (hvc1/hev1, or no video track) is rejected with 400 and the editor is told to export as H.264 MP4. This keeps uploads decodable by every client browser instead of relying on per-machine HEVC support.
 - **Video comment with no time, or end before start** — Rejected with 400 by the API validator: `timeSec` must fall within the version's duration, and `endTimeSec`, when present, must be greater than `timeSec`. Every write goes through the API, so no database CHECK is needed in v1.
 - **A comment is being written while someone else approves** — Both are ordinary writes, so the worst case is one lost or one extra comment, never corruption: if the comment lands before the approval commits, it shows up as unresolved on the approved version; if the version is already locked, the API returns 409 and the client keeps the draft. Concurrent approvals use a conditional update (`approvedAt IS NULL`), so only the first takes effect.
 - **File write fails after the DB row is in, or files outlive their deletion** — Rows and files are kept consistent by ordering, not transactions: uploads write the file before inserting the row; deleting a deliverable or a project commits the database cascade first, then removes the recorded files, so a failure can only leave an orphan file (harmless, sweepable), never a row pointing at nothing.

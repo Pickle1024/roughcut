@@ -15,11 +15,23 @@ export type ValidatedAnchor = {
   yPct: number;
 };
 
+export type ValidatedVideoAnchor = {
+  timeSec: number;
+  endTimeSec: number | null;
+};
+
 export type ClientComment = {
   id: string;
   authorName: string;
   body: string;
-  anchor: { path: string; text: string; xPct: number; yPct: number };
+  anchor: {
+    path: string;
+    text: string;
+    xPct: number;
+    yPct: number;
+    timeSec: number | null;
+    endTimeSec: number | null;
+  };
   resolved: boolean;
   own: boolean;
   createdAt: string;
@@ -62,6 +74,34 @@ export function validateAnchorForFormat(anchor: ValidatedAnchor, format: string)
   return false;
 }
 
+const MAX_TIME_SEC = 86400;
+const DURATION_SLACK_SEC = 0.25;
+
+export function parseVideoAnchor(raw: unknown): ValidatedVideoAnchor | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const a = raw as Record<string, unknown>;
+  const timeSec = asNumber(a.timeSec);
+  if (timeSec === null || timeSec < 0 || timeSec > MAX_TIME_SEC) return null;
+  let endTimeSec: number | null = null;
+  if (a.endTimeSec !== undefined && a.endTimeSec !== null) {
+    const end = asNumber(a.endTimeSec);
+    if (end === null || end <= timeSec || end > MAX_TIME_SEC) return null;
+    endTimeSec = end;
+  }
+  return { timeSec, endTimeSec };
+}
+
+export function validateVideoAnchor(
+  anchor: ValidatedVideoAnchor,
+  durationSec: number | null
+): boolean {
+  if (durationSec === null) return true;
+  return (
+    anchor.timeSec <= durationSec + DURATION_SLACK_SEC &&
+    (anchor.endTimeSec === null || anchor.endTimeSec <= durationSec + DURATION_SLACK_SEC)
+  );
+}
+
 export function toClientComment(comment: Comment, own: boolean): ClientComment {
   return {
     id: comment.id,
@@ -72,6 +112,8 @@ export function toClientComment(comment: Comment, own: boolean): ClientComment {
       text: comment.anchorText ?? "",
       xPct: comment.anchorX ?? 50,
       yPct: comment.anchorY ?? 50,
+      timeSec: comment.timeSec,
+      endTimeSec: comment.endTimeSec,
     },
     resolved: comment.resolvedAt !== null,
     own,

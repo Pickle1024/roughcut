@@ -9,7 +9,7 @@ type EditorDeliverable = {
   name: string;
   format: "TEXT" | "HTML" | "VIDEO";
   position: number;
-  versions: { id: string; number: number; note: string | null; approvedAt: string | null; unresolved: number }[];
+  versions: { id: string; number: number; note: string | null; approvedAt: string | null; durationSec: number | null; unresolved: number }[];
   unresolved: number;
 };
 
@@ -22,14 +22,15 @@ type EditorProject = {
 type EditorComment = ViewerComment & { versionId: string; versionNumber: number };
 
 const FORMAT_RULES = {
-  TEXT: { accept: ".md,.markdown", ext: /\.(md|markdown)$/i, maxBytes: 2 * 1024 * 1024, sizeLabel: "max 2 MB" },
-  HTML: { accept: ".html", ext: /\.html$/i, maxBytes: 25 * 1024 * 1024, sizeLabel: "max 25 MB" },
+  TEXT: { accept: ".md,.markdown", ext: /\.(md|markdown)$/i, maxBytes: 2 * 1024 * 1024, sizeLabel: "max 2 MB", label: ".md" },
+  HTML: { accept: ".html", ext: /\.html$/i, maxBytes: 25 * 1024 * 1024, sizeLabel: "max 25 MB", label: ".html" },
+  VIDEO: { accept: ".mp4", ext: /\.mp4$/i, maxBytes: 200 * 1024 * 1024, sizeLabel: "max 200 MB", label: ".mp4" },
 } as const;
 
 const EMPTY_TEXT: Record<EditorDeliverable["format"], string> = {
   TEXT: "Upload the content as a markdown file (.md, max 2 MB).",
   HTML: "Upload the page as a single-file HTML export (.html, max 25 MB).",
-  VIDEO: "Video upload arrives in Step 4. This tab is ready for it.",
+  VIDEO: "Upload the film as an mp4 (h264) file (.mp4, max 200 MB).",
 };
 
 const QUICK_ADD: { name: string; format: EditorDeliverable["format"] }[] = [
@@ -178,16 +179,14 @@ export default function EditorProjectView({ projectId }: { projectId: string }) 
 
   async function upload(file: File, deliverable: EditorDeliverable, note: string | null) {
     setError("");
-    if (deliverable.format === "VIDEO") {
-      setError("Video upload arrives in Step 4.");
-      return;
-    }
     const rule = FORMAT_RULES[deliverable.format];
     if (!rule.ext.test(file.name)) {
       setError(
         deliverable.format === "TEXT"
           ? "Text deliverables take a .md or .markdown file."
-          : "HTML deliverables take a .html file."
+          : deliverable.format === "HTML"
+            ? "HTML deliverables take a .html file."
+            : "Video deliverables take an .mp4 file."
       );
       return;
     }
@@ -221,7 +220,12 @@ export default function EditorProjectView({ projectId }: { projectId: string }) 
       } else if (res.status === 401) {
         setStatus("unauthorized");
       } else if (res.status === 400) {
-        setError("The file was rejected. Check the format and try again.");
+        const data = (await res.json().catch(() => ({}))) as { status?: string };
+        setError(
+          data.status === "codec_unsupported"
+            ? "Please export as H.264 MP4."
+            : "The file was rejected. Check the format and try again."
+        );
       } else {
         setError("Could not upload the file. Try again.");
       }
@@ -254,7 +258,6 @@ export default function EditorProjectView({ projectId }: { projectId: string }) 
   }
 
   function pickFile(deliverable: EditorDeliverable) {
-    if (deliverable.format === "VIDEO") return;
     const input = fileRef.current;
     if (!input) return;
     input.accept = FORMAT_RULES[deliverable.format].accept;
@@ -553,7 +556,7 @@ export default function EditorProjectView({ projectId }: { projectId: string }) 
                     </option>
                   ))}
                 </select>
-                {active.format !== "VIDEO" && (
+                {active.format !== "TEXT" && (
                   <button
                     type="button"
                     className="ghost panel-bar-action"
@@ -562,7 +565,7 @@ export default function EditorProjectView({ projectId }: { projectId: string }) 
                   >
                     {uploading
                       ? "Uploading…"
-                      : `Upload new version of ${active.name} (${active.format === "TEXT" ? ".md" : ".html"})`}
+                      : `Upload new version of ${active.name} (${FORMAT_RULES[active.format].label})`}
                   </button>
                 )}
               </>
@@ -574,6 +577,8 @@ export default function EditorProjectView({ projectId }: { projectId: string }) 
             fileUrl={`/api/versions/${selected.id}/file`}
             comments={versionComments}
             modeOn={false}
+            format={active.format}
+            durationSec={selected.durationSec}
             emptyHint={<p className="empty">No comments on this version yet.</p>}
             cardActions={(c) => (
               <div className="card-actions" onClick={(e) => e.stopPropagation()}>
@@ -594,13 +599,11 @@ export default function EditorProjectView({ projectId }: { projectId: string }) 
           <div className="upload-panel">
             <h1>{active.name}</h1>
             <p>{EMPTY_TEXT[active.format]}</p>
-            {active.format !== "VIDEO" && (
-              <button type="button" className="primary" disabled={uploading} onClick={() => pickFile(active)}>
-                {uploading
-                  ? "Uploading…"
-                  : `Upload first version of ${active.name} (${active.format === "TEXT" ? ".md" : ".html"})`}
-              </button>
-            )}
+            <button type="button" className="primary" disabled={uploading} onClick={() => pickFile(active)}>
+              {uploading
+                ? "Uploading…"
+                : `Upload first version of ${active.name} (${FORMAT_RULES[active.format].label})`}
+            </button>
           </div>
         </div>
       ) : null}

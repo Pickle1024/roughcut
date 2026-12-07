@@ -14,37 +14,79 @@ export type ViewerComment = {
   id: string;
   authorName: string;
   body: string;
-  anchor: { path: string; text: string; xPct: number; yPct: number };
+  anchor: {
+    path: string;
+    text: string;
+    xPct: number;
+    yPct: number;
+    timeSec?: number | null;
+    endTimeSec?: number | null;
+  };
   resolved?: boolean;
 };
 
+export function fmtTime(sec: number): string {
+  const s = Math.max(Math.round(sec), 0);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  const mm = h > 0 ? String(m).padStart(2, "0") : String(m);
+  const ss = String(r).padStart(2, "0");
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+export function parseTimeInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (!/^\d+(\.\d+)?(:\d{1,2}(\.\d+)?)?(:\d{1,2}(\.\d+)?)?$/.test(trimmed)) return null;
+  const parts = trimmed.split(":");
+  if (parts.length > 3) return null;
+  let seconds = 0;
+  for (const part of parts) seconds = seconds * 60 + Number(part);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
+}
+
 type Rect = { left: number; top: number; width: number; height: number };
+
+export type PendingTime = { timeSec: number; endTimeSec: number | null };
 
 type Props<TComment extends ViewerComment> = {
   fileUrl: string;
   comments: TComment[];
   pending?: ViewerAnchor | null;
+  pendingTime?: PendingTime | null;
   modeOn: boolean;
+  format: "TEXT" | "HTML" | "VIDEO";
+  durationSec?: number | null;
   emptyHint: ReactNode;
   cardActions?: (comment: TComment) => ReactNode;
   onPick?: (anchor: ViewerAnchor) => void;
+  onPickTime?: (timeSec: number) => void;
 };
 
 export default function DeliverableViewer<TComment extends ViewerComment>({
   fileUrl,
   comments,
   pending,
+  pendingTime,
   modeOn,
+  format,
+  durationSec,
   emptyHint,
   cardActions,
   onPick,
+  onPickTime,
 }: Props<TComment>) {
   const viewerRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const commentsRef = useRef(comments);
   const modeRef = useRef(modeOn);
   const [rects, setRects] = useState<Record<string, Rect>>({});
   const [iframeHeight, setIframeHeight] = useState(2000);
+  const [videoDuration, setVideoDuration] = useState(0);
+  const [videoPaused, setVideoPaused] = useState(true);
+  const [videoTime, setVideoTime] = useState(0);
 
   useEffect(() => {
     commentsRef.current = comments;
@@ -55,6 +97,9 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
   useEffect(() => {
     setRects({});
     setIframeHeight(2000);
+    setVideoDuration(0);
+    setVideoPaused(true);
+    setVideoTime(0);
   }, [fileUrl]);
 
   useEffect(() => {
@@ -100,21 +145,31 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
   }, []);
 
   useEffect(() => {
+    if (format === "VIDEO") return;
     iframeRef.current?.contentWindow?.postMessage(
       { source: "roughcut", type: "mode", on: modeOn },
       "*"
     );
-  }, [modeOn]);
+  }, [modeOn, format]);
 
   useEffect(() => {
+    if (format === "VIDEO") return;
     const paths = [...new Set(comments.map((c) => c.anchor.path))];
     iframeRef.current?.contentWindow?.postMessage(
       { source: "roughcut", type: "locate", paths },
       "*"
     );
-  }, [comments]);
+  }, [comments, format]);
 
-  function jumpTo(comment: ViewerComment) {
+  function jumpTo(comment: TComment) {
+    if (format === "VIDEO") {
+      const video = videoRef.current;
+      if (video && comment.anchor.timeSec !== null && comment.anchor.timeSec !== undefined) {
+        video.currentTime = comment.anchor.timeSec;
+        video.pause();
+      }
+      return;
+    }
     const rect = rects[comment.anchor.path];
     if (rect && viewerRef.current) {
       const target = rect.top + (comment.anchor.yPct / 100) * rect.height - viewerRef.current.clientHeight / 2;
@@ -135,6 +190,151 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
     };
   }
 
+  function quoteLabel(comment: TComment): string | null {
+    if (comment.anchor.timeSec !== null && comment.anchor.timeSec !== undefined) {
+      const end = comment.anchor.endTimeSec;
+      return end !== null && end !== undefined
+        ? `${fmtTime(comment.anchor.timeSec)}–${fmtTime(end)}`
+        : fmtTime(comment.anchor.timeSec);
+    }
+    return null;
+  }
+
+  const dur = videoDuration || durationSec || 0;
+  const timePct = (t: number) => `${Math.min(Math.max((t / dur) * 100, 0), 100)}%`;
+
+  function timelinePin(comment: TComment) {
+    if (comment.anchor.timeSec === null || comment.anchor.timeSec === undefined || dur <= 0) return null;
+    const end = comment.anchor.endTimeSec;
+    const isRange = end !== null && end !== undefined;
+    const style: React.CSSProperties = isRange
+      ? {
+          left: timePct(comment.anchor.timeSec),
+          width: `${((Math.min(end, dur) - comment.anchor.timeSec) / dur) * 100}%`,
+        }
+      : { left: timePct(comment.anchor.timeSec) };
+    return (
+      <button
+        key={comment.id}
+        type="button"
+        className={
+          isRange
+            ? comment.resolved
+              ? "tl-pin range resolved"
+              : "tl-pin range"
+            : comment.resolved
+              ? "tl-pin resolved"
+              : "tl-pin"
+        }
+        style={style}
+        title={`${comment.authorName}: ${comment.body}`}
+        aria-label={`Jump to comment by ${comment.authorName}`}
+        onClick={() => jumpTo(comment)}
+      />
+    );
+  }
+
+  const sidebar = (
+    <aside className="sidebar">
+      <h2>Comments</h2>
+      <div className="comment-list">
+        {comments.length === 0 && emptyHint}
+        {comments.map((c) => {
+          const label = quoteLabel(c);
+          return (
+            <div
+              key={c.id}
+              role="button"
+              tabIndex={0}
+              className={c.resolved ? "comment-card resolved" : "comment-card"}
+              onClick={() => jumpTo(c)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  jumpTo(c);
+                }
+              }}
+            >
+              <div className="meta">
+                {c.authorName}
+                {c.resolved && <span className="resolved-badge">resolved</span>}
+              </div>
+              {label && <div className="quote time">{label}</div>}
+              {!label && c.anchor.text && <div className="quote">&ldquo;{c.anchor.text}&rdquo;</div>}
+              <div className="body">{c.body}</div>
+              {cardActions?.(c)}
+            </div>
+          );
+        })}
+      </div>
+    </aside>
+  );
+
+  if (format === "VIDEO") {
+    return (
+      <div className="main">
+        <div className="viewer">
+          <div className="video-wrap">
+            <video
+              ref={videoRef}
+              src={fileUrl}
+              controls
+              preload="metadata"
+              onLoadedMetadata={(e) => {
+                const d = e.currentTarget.duration;
+                if (Number.isFinite(d) && d > 0) setVideoDuration(d);
+              }}
+              onPlay={() => setVideoPaused(false)}
+              onPause={(e) => {
+                setVideoPaused(true);
+                setVideoTime(e.currentTarget.currentTime);
+              }}
+              onSeeked={(e) => {
+                if (videoRef.current?.paused) setVideoTime(e.currentTarget.currentTime);
+              }}
+            />
+            {dur > 0 && (
+              <div className="timeline" aria-label="Comment timeline">
+                {comments.map((c) => timelinePin(c))}
+                {pendingTime && pendingTime.endTimeSec === null && (
+                  <button
+                    type="button"
+                    className="tl-pin pending"
+                    style={{ left: timePct(pendingTime.timeSec) }}
+                    title="New comment"
+                    aria-label="New comment location"
+                  />
+                )}
+                {pendingTime && pendingTime.endTimeSec !== null && (
+                  <button
+                    type="button"
+                    className="tl-pin range pending"
+                    style={{
+                      left: timePct(pendingTime.timeSec),
+                      width: `${((pendingTime.endTimeSec - pendingTime.timeSec) / dur) * 100}%`,
+                    }}
+                    title="New comment"
+                    aria-label="New comment location"
+                  />
+                )}
+              </div>
+            )}
+            {modeOn && videoPaused && dur > 0 && !pendingTime && (
+              <button
+                type="button"
+                className="primary tl-capture"
+                onClick={() => onPickTime?.(videoRef.current?.currentTime ?? videoTime)}
+              >
+                Comment at {fmtTime(videoRef.current?.currentTime ?? videoTime)}
+              </button>
+            )}
+          </div>
+        </div>
+        {sidebar}
+      </div>
+    );
+  }
+
   return (
     <div className="main">
       <div className="viewer" ref={viewerRef}>
@@ -142,7 +342,7 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
           <iframe
             ref={iframeRef}
             src={fileUrl}
-            title="Outline preview"
+            title="Deliverable preview"
             sandbox="allow-scripts"
             style={{ height: iframeHeight }}
           />
@@ -177,35 +377,7 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
           </div>
         </div>
       </div>
-      <aside className="sidebar">
-        <h2>Comments</h2>
-        <div className="comment-list">
-          {comments.length === 0 && emptyHint}
-          {comments.map((c) => (
-            <div
-              key={c.id}
-              role="button"
-              tabIndex={0}
-              className={c.resolved ? "comment-card resolved" : "comment-card"}
-              onClick={() => jumpTo(c)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  jumpTo(c);
-                }
-              }}
-            >
-              <div className="meta">
-                {c.authorName}
-                {c.resolved && <span className="resolved-badge">resolved</span>}
-              </div>
-              {c.anchor.text && <div className="quote">&ldquo;{c.anchor.text}&rdquo;</div>}
-              <div className="body">{c.body}</div>
-              {cardActions?.(c)}
-            </div>
-          ))}
-        </div>
-      </aside>
+      {sidebar}
     </div>
   );
 }

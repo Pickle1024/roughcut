@@ -46,6 +46,8 @@ export async function GET(request: Request, { params }: RouteProps): Promise<Res
         text: c.anchorText ?? "",
         xPct: c.anchorX ?? 50,
         yPct: c.anchorY ?? 50,
+        timeSec: c.timeSec,
+        endTimeSec: c.endTimeSec,
       },
       resolved: c.resolvedAt !== null,
       createdAt: c.createdAt.toISOString(),

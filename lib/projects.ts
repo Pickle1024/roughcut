@@ -40,6 +40,7 @@ export function shapeProject(project: ProjectWithDeliverables) {
         number: v.number,
         note: v.note,
         approvedAt: v.approvedAt ? v.approvedAt.toISOString() : null,
+        durationSec: v.durationSec,
         unresolved: v._count.comments,
       })),
       unresolved: d.versions.reduce((n, v) => n + v._count.comments, 0),
@@ -56,6 +57,7 @@ export function shapeSharePayload(project: ProjectWithDeliverables) {
         number: v.number,
         note: v.note,
         approvedAt: v.approvedAt ? v.approvedAt.toISOString() : null,
+        durationSec: v.durationSec,
         createdAt: v.createdAt.toISOString(),
       }));
       return {

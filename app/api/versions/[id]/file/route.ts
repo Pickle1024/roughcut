@@ -17,7 +17,7 @@ export async function GET(request: Request, { params }: RouteProps): Promise<Res
     apiLog("/api/versions/:id/file", "GET", 404);
     return new Response("not found", { status: 404 });
   }
-  const response = await serveVersionFile(version);
+  const response = await serveVersionFile(version, request.headers.get("range"));
   apiLog("/api/versions/:id/file", "GET", response.status, version.deliverable.format.toLowerCase());
   return response;
 }

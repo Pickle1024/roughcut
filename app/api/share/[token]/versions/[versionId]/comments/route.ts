@@ -1,6 +1,13 @@
 import { prisma } from "@/lib/db";
 import { apiLog } from "@/lib/log";
-import { parseAnchor, toClientComment, validateAuthorName, validateBody, type ValidatedAnchor } from "@/lib/comments";
+import {
+  parseAnchor,
+  parseVideoAnchor,
+  toClientComment,
+  validateAuthorName,
+  validateBody,
+  validateVideoAnchor,
+} from "@/lib/comments";
 import { clientTokenFromRequest, hashClientToken } from "@/lib/token";
 
 type RouteProps = {
@@ -60,11 +67,7 @@ export async function POST(request: Request, { params }: RouteProps): Promise<Re
   const body = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
   const authorName = validateAuthorName(body.authorName);
   const text = validateBody(body.body);
-  const parsed = parseAnchor(body.anchor);
-  const anchor: ValidatedAnchor | null = parsed
-    ? { path: parsed.path, text: parsed.text, xPct: parsed.xPct, yPct: parsed.yPct }
-    : null;
-  if (!authorName || !text || !anchor) {
+  if (!authorName || !text) {
     apiLog("/api/share/:token/versions/:id/comments", "POST", 400, "validation error");
     return Response.json({ status: "validation_error" }, { status: 400 });
   }
@@ -75,9 +78,34 @@ export async function POST(request: Request, { params }: RouteProps): Promise<Re
     return Response.json({ status: "not_found" }, { status: 404 });
   }
   const format = version.deliverable.format;
-  if (format !== "TEXT" && format !== "HTML") {
-    apiLog("/api/share/:token/versions/:id/comments", "POST", 400, "anchor does not match format");
-    return Response.json({ status: "invalid_anchor" }, { status: 400 });
+
+  let anchorData: {
+    anchorPath?: string;
+    anchorText?: string;
+    anchorX?: number;
+    anchorY?: number;
+    timeSec?: number;
+    endTimeSec?: number | null;
+  };
+  if (format === "TEXT" || format === "HTML") {
+    const parsed = parseAnchor(body.anchor);
+    if (!parsed) {
+      apiLog("/api/share/:token/versions/:id/comments", "POST", 400, "anchor does not match format");
+      return Response.json({ status: "invalid_anchor" }, { status: 400 });
+    }
+    anchorData = {
+      anchorPath: parsed.path,
+      anchorText: parsed.text,
+      anchorX: parsed.xPct,
+      anchorY: parsed.yPct,
+    };
+  } else {
+    const parsed = parseVideoAnchor(body.anchor);
+    if (!parsed || !validateVideoAnchor(parsed, version.durationSec)) {
+      apiLog("/api/share/:token/versions/:id/comments", "POST", 400, "anchor does not match format");
+      return Response.json({ status: "invalid_anchor" }, { status: 400 });
+    }
+    anchorData = { timeSec: parsed.timeSec, endTimeSec: parsed.endTimeSec };
   }
 
   const archived = await prisma.version.count({
@@ -99,10 +127,7 @@ export async function POST(request: Request, { params }: RouteProps): Promise<Re
       authorTokenHash: hashClientToken(rawToken),
       authorName,
       body: text,
-      anchorPath: anchor.path,
-      anchorText: anchor.text,
-      anchorX: anchor.xPct,
-      anchorY: anchor.yPct,
+      ...anchorData,
     },
   });
   apiLog("/api/share/:token/versions/:id/comments", "POST", 201, "created");
