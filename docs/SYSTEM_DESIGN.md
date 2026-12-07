@@ -53,6 +53,7 @@ Editor routes authenticate with a session cookie (single password); client route
 | Method | Path | Success | Errors |
 |---|---|---|---|
 | POST | `/api/auth/login` | 204, session cookie | 400 malformed, 401 wrong password |
+| POST | `/api/auth/logout` | 204, session cookie cleared | 401 |
 | GET | `/api/projects` | JSON list of projects with per-deliverable unresolved counts | 401 |
 | GET | `/api/projects/:id` | 200, project JSON: deliverables with versions, comments, unresolved counts | 401, 404 |
 | POST | `/api/projects` | 201, project JSON + share URL | 400 invalid name, 401 |

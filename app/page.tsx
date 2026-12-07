@@ -1,269 +1,257 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { Anchor, SpikeComment } from "@/lib/comments";
+import { useEffect, useState, type FormEvent } from "react";
+import type { ShapedProject } from "@/lib/projects";
 
-type RectsMessage = { path: unknown; rect: Anchor["rect"] | null };
+type WorkspaceProject = ShapedProject & { shareUrl?: string };
 
-function parseAnchor(raw: unknown): Anchor | null {
-  if (typeof raw !== "object" || raw === null) return null;
-  const a = raw as Record<string, unknown>;
-  const path = typeof a.path === "string" ? a.path.trim().slice(0, 500) : "";
-  const text = typeof a.text === "string" ? a.text.slice(0, 200) : "";
-  const num = (v: unknown): number | null =>
-    typeof v === "number" && Number.isFinite(v) ? v : null;
-  const xPct = num(a.xPct);
-  const yPct = num(a.yPct);
-  if (!path || xPct === null || yPct === null || xPct < 0 || xPct > 100 || yPct < 0 || yPct > 100) {
-    return null;
-  }
-  const rectRaw = typeof a.rect === "object" && a.rect !== null ? (a.rect as Record<string, unknown>) : {};
-  const left = num(rectRaw.left);
-  const top = num(rectRaw.top);
-  const width = num(rectRaw.width);
-  const height = num(rectRaw.height);
-  if (left === null || top === null || width === null || height === null || width < 0 || height < 0) {
-    return null;
-  }
-  return { path, text, xPct, yPct, rect: { left, top, width, height } };
+function shareUrlFor(project: WorkspaceProject): string {
+  return `${typeof window === "undefined" ? "" : window.location.origin}/s/${project.shareToken}`;
 }
 
-export default function Home() {
-  const viewerRef = useRef<HTMLDivElement | null>(null);
-  const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const commentsRef = useRef<SpikeComment[]>([]);
-  const modeRef = useRef(false);
-  const [comments, setComments] = useState<SpikeComment[]>([]);
-  const [pending, setPending] = useState<Anchor | null>(null);
-  const [name, setName] = useState("");
-  const [body, setBody] = useState("");
-  const [error, setError] = useState("");
-  const [iframeHeight, setIframeHeight] = useState(2000);
-  const [commentMode, setCommentMode] = useState(false);
+export default function Workspace() {
+  const [loading, setLoading] = useState(true);
+  const [authed, setAuthed] = useState(false);
+  const [projects, setProjects] = useState<WorkspaceProject[]>([]);
+  const [password, setPassword] = useState("");
+  const [loginError, setLoginError] = useState("");
+  const [newName, setNewName] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  useEffect(() => {
-    commentsRef.current = comments;
-    modeRef.current = commentMode;
-  }, [comments, commentMode]);
-
-  useEffect(() => {
-    const saved = localStorage.getItem("roughcut:name");
-    if (saved) setName(saved);
-    fetch("/api/comments")
-      .then((r) => (r.ok ? r.json() : []))
-      .then((cs: SpikeComment[]) => setComments(cs))
-      .catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    function locate() {
-      const paths = commentsRef.current.map((c) => c.anchor.path);
-      iframeRef.current?.contentWindow?.postMessage(
-        { source: "roughcut", type: "locate", paths },
-        "*"
-      );
-    }
-    function onMsg(e: MessageEvent) {
-      const d = e.data as {
-        source?: string;
-        type?: string;
-        payload?: unknown;
-        height?: unknown;
-        rects?: unknown;
-      } | null;
-      if (!d || d.source !== "roughcut") return;
-      if (d.type === "pick") {
-        if (!modeRef.current) return;
-        const anchor = parseAnchor(d.payload);
-        if (anchor) {
-          setPending(anchor);
-          setBody("");
-          setError("");
-        }
-      } else if (d.type === "height" && typeof d.height === "number" && Number.isFinite(d.height)) {
-        setIframeHeight(Math.min(Math.max(Math.ceil(d.height), 400), 200000));
-      } else if (d.type === "ready") {
-        iframeRef.current?.contentWindow?.postMessage(
-          { source: "roughcut", type: "mode", on: modeRef.current },
-          "*"
-        );
-        locate();
-      } else if (d.type === "rects" && Array.isArray(d.rects)) {
-        const rects = d.rects as RectsMessage[];
-        setComments((cs) =>
-          cs.map((c) => {
-            const m = rects.find((r) => r.path === c.anchor.path);
-            return m && m.rect ? { ...c, anchor: { ...c.anchor, rect: m.rect } } : c;
-          })
-        );
-      }
-    }
-    window.addEventListener("message", onMsg);
-    return () => window.removeEventListener("message", onMsg);
-  }, []);
-
-  function toggleMode() {
-    const on = !commentMode;
-    setCommentMode(on);
-    if (!on) setPending(null);
-    iframeRef.current?.contentWindow?.postMessage(
-      { source: "roughcut", type: "mode", on },
-      "*"
-    );
-  }
-
-  function jumpTo(comment: SpikeComment) {
-    const a = comment.anchor;
-    const viewer = viewerRef.current;
-    if (viewer) {
-      const target = a.rect.top + (a.yPct / 100) * a.rect.height - viewer.clientHeight / 2;
-      viewer.scrollTo({ top: Math.max(target, 0), behavior: "smooth" });
-    }
-    iframeRef.current?.contentWindow?.postMessage(
-      { source: "roughcut", type: "jump", path: a.path },
-      "*"
-    );
-  }
-
-  async function submit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    if (!pending) return;
-    if (!name.trim() || !body.trim()) {
-      setError("Name and comment are both required.");
+  async function load() {
+    const res = await fetch("/api/projects");
+    if (res.status === 401) {
+      setAuthed(false);
+      setProjects([]);
       return;
     }
+    if (!res.ok) {
+      setActionError("Could not load projects.");
+      return;
+    }
+    const data = (await res.json()) as { projects: WorkspaceProject[] };
+    setProjects(data.projects);
+    setAuthed(true);
+  }
+
+  useEffect(() => {
+    load()
+      .catch(() => setActionError("Could not load projects."))
+      .finally(() => setLoading(false));
+  }, []);
+
+  async function signIn(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setLoginError("");
+    const res = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    });
+    if (res.status === 204) {
+      setPassword("");
+      await load();
+      return;
+    }
+    setLoginError(res.status === 401 ? "Wrong password." : "Sign-in failed. Try again.");
+  }
+
+  async function signOut() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    setAuthed(false);
+    setProjects([]);
+  }
+
+  async function createProject(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setActionError("");
+    const res = await fetch("/api/projects", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: newName }),
+    });
+    if (!res.ok) {
+      setActionError(res.status === 400 ? "Project name is required (1–120 chars)." : "Could not create the project.");
+      return;
+    }
+    setNewName("");
+    await load();
+  }
+
+  async function renameProject(id: string, name: string) {
+    setActionError("");
+    const res = await fetch(`/api/projects/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    if (!res.ok) {
+      setActionError("Could not rename the project (1–120 chars).");
+      return;
+    }
+    setEditing(null);
+    await load();
+  }
+
+  async function deleteProject(project: WorkspaceProject) {
+    setActionError("");
+    const confirmed = window.confirm(
+      `Delete project "${project.name}"? Its comments and uploaded files are removed. This cannot be undone.`
+    );
+    if (!confirmed) return;
+    const res = await fetch(`/api/projects/${project.id}`, { method: "DELETE" });
+    if (!res.ok && res.status !== 404) {
+      setActionError("Could not delete the project.");
+      return;
+    }
+    await load();
+  }
+
+  async function resetToken(project: WorkspaceProject) {
+    setActionError("");
+    const confirmed = window.confirm(
+      `Reset the share link for "${project.name}"? The old link stops working immediately.`
+    );
+    if (!confirmed) return;
+    const res = await fetch(`/api/projects/${project.id}/share-token`, { method: "POST" });
+    if (!res.ok) {
+      setActionError("Could not reset the share link.");
+      return;
+    }
+    await load();
+  }
+
+  async function copyLink(project: WorkspaceProject) {
     try {
-      const res = await fetch("/api/comments", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          authorName: name.trim(),
-          body: body.trim(),
-          anchor: pending,
-        }),
-      });
-      if (!res.ok) {
-        setError("Could not save the comment. Try again.");
-        return;
-      }
-      const created = (await res.json()) as SpikeComment;
-      setComments((cs) => [...cs, created]);
-      localStorage.setItem("roughcut:name", name.trim());
-      setPending(null);
-      setBody("");
-      setError("");
+      await navigator.clipboard.writeText(shareUrlFor(project));
+      setCopiedId(project.id);
+      setTimeout(() => setCopiedId(null), 1500);
     } catch {
-      setError("Could not save the comment. Try again.");
+      setActionError("Could not access the clipboard.");
     }
   }
 
-  function pinPos(a: Anchor) {
-    return {
-      left: a.rect.left + (a.xPct / 100) * a.rect.width,
-      top: a.rect.top + (a.yPct / 100) * a.rect.height,
-    };
+  if (loading) {
+    return <div className="center-note">Loading…</div>;
+  }
+
+  if (!authed) {
+    return (
+      <div className="page">
+        <header className="topbar">
+          <strong>Roughcut</strong>
+          <span className="badge">Workspace</span>
+        </header>
+        <form className="login-card" onSubmit={signIn}>
+          <h1>Sign in</h1>
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="Password"
+            autoFocus
+          />
+          {loginError && <p className="err">{loginError}</p>}
+          <button type="submit" className="primary">
+            Sign in
+          </button>
+        </form>
+      </div>
+    );
   }
 
   return (
     <div className="page">
       <header className="topbar">
         <strong>Roughcut</strong>
-        <span className="badge">Step 1 spike — sandbox annotation</span>
-        <span className="badge">
-          {comments.length} comment{comments.length === 1 ? "" : "s"}
-        </span>
-        <label className="mode">
-          <span>Comment mode</span>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={commentMode}
-            className="switch"
-            onClick={toggleMode}
-          >
-            <span className="knob" />
-          </button>
-        </label>
+        <span className="badge">Workspace</span>
+        <span className="badge">{projects.length} project{projects.length === 1 ? "" : "s"}</span>
+        <button type="button" className="ghost topbar-action" onClick={signOut}>
+          Sign out
+        </button>
       </header>
-      <div className="main">
-        <div className="viewer" ref={viewerRef}>
-          <div className="viewer-inner" style={{ height: iframeHeight }}>
-            <iframe
-              ref={iframeRef}
-              src="/api/file"
-              title="Storyboard preview"
-              sandbox="allow-scripts"
-              style={{ height: iframeHeight }}
-            />
-            <div className="pins">
-              {comments.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  className="pin"
-                  style={pinPos(c.anchor)}
-                  title={`${c.authorName}: ${c.body}`}
-                  aria-label={`Jump to comment by ${c.authorName}`}
-                  onClick={() => jumpTo(c)}
-                />
-              ))}
-              {pending && (
-                <button
-                  type="button"
-                  className="pin pending"
-                  style={pinPos(pending)}
-                  title="New comment"
-                  aria-label="New comment location"
-                />
-              )}
-            </div>
-          </div>
-        </div>
-        <aside className="sidebar">
-          <h2>Comments</h2>
-          <div className="comment-list">
-            {comments.length === 0 && (
-              <p className="empty">
-                Click any title, sentence or image in the preview to leave the first comment.
-              </p>
-            )}
-            {comments.map((c) => (
-              <button key={c.id} type="button" className="comment-card" onClick={() => jumpTo(c)}>
-                <div className="meta">{c.authorName}</div>
-                {c.anchor.text && <div className="quote">&ldquo;{c.anchor.text}&rdquo;</div>}
-                <div className="body">{c.body}</div>
-              </button>
-            ))}
-          </div>
-        </aside>
-      </div>
-      {pending && (
-        <form className="comment-box" onSubmit={submit}>
-          <p className="on">Comment on: &ldquo;{pending.text || "this element"}&rdquo;</p>
+      <div className="workspace">
+        <form className="new-project" onSubmit={createProject}>
           <input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Your name"
-            maxLength={60}
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            placeholder="New project name"
+            maxLength={120}
           />
-          <textarea
-            value={body}
-            onChange={(e) => setBody(e.target.value)}
-            placeholder="Write your feedback…"
-            maxLength={2000}
-            autoFocus
-          />
-          {error && <p className="err">{error}</p>}
-          <div className="row">
-            <button type="button" className="ghost" onClick={() => setPending(null)}>
-              Cancel
-            </button>
-            <button type="submit" className="primary">
-              Post
-            </button>
-          </div>
+          <button type="submit" className="primary">
+            New project
+          </button>
         </form>
-      )}
+        {actionError && <p className="err action-err">{actionError}</p>}
+        {projects.length === 0 && (
+          <p className="center-note">No projects yet. Create one to get a share link.</p>
+        )}
+        <div className="project-list">
+          {projects.map((p) => {
+            const totalUnresolved = p.deliverables.reduce((n, d) => n + d.unresolved, 0);
+            return (
+              <div key={p.id} className="project-card">
+                {editing?.id === p.id ? (
+                  <form
+                    className="rename-row"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void renameProject(p.id, editing.name);
+                    }}
+                  >
+                    <input
+                      value={editing.name}
+                      onChange={(e) => setEditing({ id: p.id, name: e.target.value })}
+                      maxLength={120}
+                      autoFocus
+                    />
+                    <button type="submit" className="primary">
+                      Save
+                    </button>
+                    <button type="button" className="ghost" onClick={() => setEditing(null)}>
+                      Cancel
+                    </button>
+                  </form>
+                ) : (
+                  <div className="project-title">
+                    <h3>{p.name}</h3>
+                    <button type="button" className="link-btn" onClick={() => setEditing({ id: p.id, name: p.name })}>
+                      Rename
+                    </button>
+                  </div>
+                )}
+                <div className="project-meta">
+                  <span className="badge">
+                    {totalUnresolved} unresolved
+                  </span>
+                  {p.deliverables.map((d) => (
+                    <span key={d.kind} className="badge subtle">
+                      {d.kind.toLowerCase()} v{d.versions.length}
+                    </span>
+                  ))}
+                  <span className="meta-date">
+                    Created {new Date(p.createdAt).toLocaleDateString("en-US")}
+                  </span>
+                </div>
+                <div className="share-row">
+                  <input readOnly value={shareUrlFor(p)} onFocus={(e) => e.currentTarget.select()} />
+                  <button type="button" className="ghost" onClick={() => void copyLink(p)}>
+                    {copiedId === p.id ? "Copied" : "Copy link"}
+                  </button>
+                  <button type="button" className="ghost" onClick={() => void resetToken(p)}>
+                    Reset link
+                  </button>
+                  <button type="button" className="danger" onClick={() => void deleteProject(p)}>
+                    Delete
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 }
