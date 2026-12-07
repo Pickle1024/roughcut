@@ -2,6 +2,25 @@
 
 One entry per step, written after browser testing. Facts only.
 
+## Step 2b — outline upload, client page, database comments (2026-12-07)
+
+Done:
+
+- Markdown → HTML conversion happens at serve time with a small in-house converter (`lib/markdown.ts`, no dependency): ATX headings, lists with nesting, fenced code, blockquotes, bold/italic/strike, inline code, links and images; raw HTML in the upload is escaped, not executed as markup. The converted document gets a viewport meta and mobile-friendly styles, then the Step 1 overlay is injected and the response carries `Content-Security-Policy: sandbox allow-scripts`, `no-store`, `nosniff` and `X-Robots-Tag: noindex`.
+- Upload: `POST /api/projects/:id/deliverables/outline/versions` (editor session) accepts multipart `.md`/`.markdown` up to 2 MB, rejects other extensions and empty files; stores the original file in the files volume via the storage module and inserts Deliverable (on first upload) + Version rows in a transaction, with version number = previous + 1. Script and video kinds answer 400 until their steps.
+- File serving: editor `GET /api/versions/:id/file` and client `GET /api/share/:token/versions/:versionId/file` share one serving path (`lib/version-file.ts`); a wrong share token or a version from another project is 404.
+- Client page at `/s/:token` (no login): shows the latest outline version in the sandboxed viewer, comment mode toggle, click-to-comment form with name + browser token (32 random bytes in localStorage, sent as `x-roughcut-token`, stored server-side only as sha-256). Clients can edit and delete their own unresolved comments; resolved comments render gray with no actions.
+- Editor project page at `/projects/:id` (linked from the workspace): upload panel when empty, viewer with pins, sidebar of the latest version's comments with jump-to-anchor and Mark resolved / Reopen.
+- Comments now live in the database; the spike's in-memory API moved to `/api/spike/comments` and the spike page points there.
+- Client comment writes validate anchor shape server-side and answer 409 when the version is approved or superseded by a newer version (an immediate side effect of uploading V2).
+
+Tested, passed:
+
+- API matrix via curl: wrong password 401, unauthenticated upload/resolve 401, upload 201 (v1, then v2), bad extension and empty file 400, comment post 201, post with out-of-bounds anchor or missing token 400, edit with someone else's token 404, editor resolve 200 and client GET then shows the comment resolved, edit/delete after resolve 409, editor reopen restores editability, delete own unresolved 204, comment on superseded V1 409, token reset kills the old link 404.
+- Browser run (Playwright, repeated end to end): editor sees the converted outline, upload button creates the next version and the badge updates; client opens the link, toggles comment mode, clicks a paragraph, posts, edits and deletes their own comment, pin renders and jump works; editor resolves and the client side turns gray with no edit/delete; resetting the link kills the old URL; 375px viewport keeps the comment form inside the viewport.
+- Restart of the app container: versions, comments and the two files in the volume survive.
+- Log leak check: password, editor token and client token never appear in container logs.
+
 ## Step 2 — database, Docker and editor workspace (2026-12-07)
 
 Done:

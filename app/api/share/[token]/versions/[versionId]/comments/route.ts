@@ -1,0 +1,110 @@
+import { prisma } from "@/lib/db";
+import { apiLog } from "@/lib/log";
+import { parseAnchor, toClientComment, validateAuthorName, validateBody, type ValidatedAnchor } from "@/lib/comments";
+import { clientTokenFromRequest, hashClientToken } from "@/lib/token";
+
+type RouteProps = {
+  params: Promise<{ token: string; versionId: string }>;
+};
+
+async function loadShareVersion(token: string, versionId: string) {
+  const project = await prisma.project.findUnique({
+    where: { shareToken: token },
+    select: { id: true },
+  });
+  if (!project) return null;
+  const version = await prisma.version.findUnique({
+    where: { id: versionId },
+    include: {
+      deliverable: { select: { kind: true, projectId: true, project: { select: { id: true } } } },
+      _count: { select: { comments: true } },
+    },
+  });
+  if (!version || version.deliverable.project.id !== project.id) return null;
+  return version;
+}
+
+export async function GET(request: Request, { params }: RouteProps): Promise<Response> {
+  const { token, versionId } = await params;
+  const version = await loadShareVersion(token, versionId);
+  if (!version) {
+    apiLog("/api/share/:token/versions/:id/comments", "GET", 404);
+    return Response.json({ status: "not_found" }, { status: 404 });
+  }
+  const rawToken = clientTokenFromRequest(request);
+  const tokenHash = rawToken ? hashClientToken(rawToken) : null;
+  const comments = await prisma.comment.findMany({
+    where: { versionId: version.id },
+    orderBy: { createdAt: "asc" },
+  });
+  apiLog("/api/share/:token/versions/:id/comments", "GET", 200, `${comments.length} comment(s)`);
+  return Response.json({
+    comments: comments.map((c) => toClientComment(c, tokenHash !== null && c.authorTokenHash === tokenHash)),
+  });
+}
+
+export async function POST(request: Request, { params }: RouteProps): Promise<Response> {
+  const { token, versionId } = await params;
+  const rawToken = clientTokenFromRequest(request);
+  if (!rawToken) {
+    apiLog("/api/share/:token/versions/:id/comments", "POST", 400, "missing client token");
+    return Response.json({ status: "invalid_token" }, { status: 400 });
+  }
+  let raw: unknown;
+  try {
+    raw = await request.json();
+  } catch {
+    apiLog("/api/share/:token/versions/:id/comments", "POST", 400, "invalid json");
+    return Response.json({ status: "invalid_json" }, { status: 400 });
+  }
+  const body = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+  const authorName = validateAuthorName(body.authorName);
+  const text = validateBody(body.body);
+  const parsed = parseAnchor(body.anchor);
+  const anchor: ValidatedAnchor | null = parsed
+    ? { path: parsed.path, text: parsed.text, xPct: parsed.xPct, yPct: parsed.yPct }
+    : null;
+  if (!authorName || !text || !anchor) {
+    apiLog("/api/share/:token/versions/:id/comments", "POST", 400, "validation error");
+    return Response.json({ status: "validation_error" }, { status: 400 });
+  }
+
+  const version = await loadShareVersion(token, versionId);
+  if (!version) {
+    apiLog("/api/share/:token/versions/:id/comments", "POST", 404);
+    return Response.json({ status: "not_found" }, { status: 404 });
+  }
+  const kind = version.deliverable.kind;
+  if (kind !== "OUTLINE" && kind !== "SCRIPT") {
+    apiLog("/api/share/:token/versions/:id/comments", "POST", 400, "anchor does not match kind");
+    return Response.json({ status: "invalid_anchor" }, { status: 400 });
+  }
+
+  const archived = await prisma.version.count({
+    where: { deliverableId: version.deliverableId, number: { gt: version.number } },
+  });
+  if (version.approvedAt !== null || archived > 0) {
+    apiLog(
+      "/api/share/:token/versions/:id/comments",
+      "POST",
+      409,
+      version.approvedAt !== null ? "version approved" : "version superseded"
+    );
+    return Response.json({ status: "version_locked" }, { status: 409 });
+  }
+
+  const created = await prisma.comment.create({
+    data: {
+      versionId: version.id,
+      authorTokenHash: hashClientToken(rawToken),
+      authorName,
+      body: text,
+      anchorPath: anchor.path,
+      anchorText: anchor.text,
+      anchorX: anchor.xPct,
+      anchorY: anchor.yPct,
+    },
+  });
+  apiLog("/api/share/:token/versions/:id/comments", "POST", 201, "created");
+  return Response.json(toClientComment(created, true), { status: 201 });
+}

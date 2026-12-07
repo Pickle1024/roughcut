@@ -39,6 +39,28 @@ export function shapeProject(project: ProjectWithDeliverables) {
   };
 }
 
+export function shapeSharePayload(project: ProjectWithDeliverables) {
+  return {
+    project: { name: project.name },
+    deliverables: project.deliverables.map((d) => {
+      const versions = [...d.versions]
+        .sort((a, b) => a.number - b.number)
+        .map((v) => ({
+          id: v.id,
+          number: v.number,
+          approvedAt: v.approvedAt ? v.approvedAt.toISOString() : null,
+          createdAt: v.createdAt.toISOString(),
+        }));
+      return {
+        kind: d.kind,
+        versions,
+        latestVersionId: versions.length ? versions[versions.length - 1].id : null,
+        unresolved: d.versions.reduce((n, v) => n + v._count.comments, 0),
+      };
+    }),
+  };
+}
+
 export function newShareToken(): string {
   return randomBytes(32).toString("base64url");
 }

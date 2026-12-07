@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Roughcut — Step 1 spike",
-  description: "Sandbox annotation feasibility spike",
+  title: "Roughcut",
+  description: "Client review links for editors",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

@@ -1,3 +1,16 @@
+export const FILE_RESPONSE_HEADERS: Record<string, string> = {
+  "Content-Security-Policy": "sandbox allow-scripts",
+  "Cache-Control": "no-store",
+  "X-Content-Type-Options": "nosniff",
+  "X-Robots-Tag": "noindex",
+};
+
+export function injectOverlay(html: string): string {
+  return html.includes("</body>")
+    ? html.replace("</body>", `${OVERLAY_SCRIPT}\n</body>`)
+    : html + OVERLAY_SCRIPT;
+}
+
 export const OVERLAY_SCRIPT = `<script>
 (function () {
   'use strict';

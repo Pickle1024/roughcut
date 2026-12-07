@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { addComment, listComments, type Anchor, type SpikeComment } from "@/lib/comments";
+import { addSpikeComment, listSpikeComments, type Anchor, type SpikeComment } from "@/lib/spike-store";
 
 function asString(value: unknown, max: number): string {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
@@ -31,7 +31,7 @@ function parseAnchor(raw: unknown): Anchor | null {
 }
 
 export async function GET(): Promise<Response> {
-  return Response.json(listComments());
+  return Response.json(listSpikeComments());
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -55,6 +55,6 @@ export async function POST(request: Request): Promise<Response> {
     anchor,
     createdAt: new Date().toISOString(),
   };
-  addComment(comment);
+  addSpikeComment(comment);
   return Response.json(comment, { status: 201 });
 }

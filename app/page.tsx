@@ -237,6 +237,9 @@ export default function Workspace() {
                 </div>
                 <div className="share-row">
                   <input readOnly value={shareUrlFor(p)} onFocus={(e) => e.currentTarget.select()} />
+                  <a className="ghost open-link" href={`/projects/${p.id}`}>
+                    Open
+                  </a>
                   <button type="button" className="ghost" onClick={() => void copyLink(p)}>
                     {copiedId === p.id ? "Copied" : "Copy link"}
                   </button>

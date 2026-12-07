@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { Anchor, SpikeComment } from "@/lib/comments";
+import type { Anchor, SpikeComment } from "@/lib/spike-store";
 
 type RectsMessage = { path: unknown; rect: Anchor["rect"] | null };
 
@@ -49,7 +49,7 @@ export default function Home() {
   useEffect(() => {
     const saved = localStorage.getItem("roughcut:name");
     if (saved) setName(saved);
-    fetch("/api/comments")
+    fetch("/api/spike/comments")
       .then((r) => (r.ok ? r.json() : []))
       .then((cs: SpikeComment[]) => setComments(cs))
       .catch(() => {});
@@ -133,7 +133,7 @@ export default function Home() {
       return;
     }
     try {
-      const res = await fetch("/api/comments", {
+      const res = await fetch("/api/spike/comments", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
