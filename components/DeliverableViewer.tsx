@@ -83,7 +83,6 @@ type Props<TComment extends ViewerComment> = {
   emptyHint: ReactNode;
   sidebarHint?: ReactNode;
   sidebarFooter?: ReactNode;
-  contentNotice?: ReactNode;
   cardActions?: (comment: TComment) => ReactNode;
   onPick?: (anchor: ViewerAnchor) => void;
   onPickTime?: (timeSec: number) => void;
@@ -113,7 +112,6 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
   emptyHint,
   sidebarHint,
   sidebarFooter,
-  contentNotice,
   cardActions,
   onPick,
   onPickTime,
@@ -647,7 +645,6 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
     return (
       <div className="main">
         <div className="viewer">
-          {contentNotice && <div className="warn-banner">{contentNotice}</div>}
           <div className="video-wrap">
             <video
               ref={videoRef}
@@ -771,7 +768,6 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
   return (
     <div className="main">
       <div className="viewer" ref={viewerRef}>
-        {contentNotice && <div className="warn-banner">{contentNotice}</div>}
         <div className="viewer-inner" style={{ height: iframeHeight }}>
           <iframe
             ref={iframeRef}

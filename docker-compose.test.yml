@@ -1,0 +1,35 @@
+# Isolated test stack: run with
+#   docker compose -p roughcut-test -f docker-compose.test.yml up --build -d --wait
+# It shares nothing with the workspace stack (own project name, volumes, network,
+# port 3001, throwaway database and files). Tear it down completely with
+#   docker compose -p roughcut-test -f docker-compose.test.yml down -v
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: roughcut_test
+      POSTGRES_PASSWORD: test-password
+      POSTGRES_DB: roughcut_test
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U roughcut_test -d roughcut_test"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  app:
+    build: .
+    environment:
+      EDITOR_PASSWORD: test-editor-password
+      DATABASE_URL: postgresql://roughcut_test:test-password@db:5432/roughcut_test
+      FILES_DIR: /data/files
+    ports:
+      - "127.0.0.1:3001:3000"
+    volumes:
+      - test-files:/data/files
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  test-files:

@@ -26,6 +26,29 @@ body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #11
   border: 1px solid #d1d5db; border-radius: 6px; background: #fff; color: #111827;
 }
 .viewer { flex: 1; overflow-y: auto; position: relative; background: #fff; min-width: 0; }
+.stage-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 14px; border-bottom: 1px solid #e5e7eb; background: #f9fafb; }
+.stage-title { font-size: 12px; font-weight: 600; color: #374151; }
+.stage-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.stage-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid; }
+.stage-chip.approved { color: #065f46; border-color: #34d399; background: #ecfdf5; }
+.stage-chip.awaiting { color: #92400e; border-color: #f59e0b; background: #fffbeb; }
+.stage-chip.empty { color: #6b7280; border-color: #e5e7eb; background: #fff; }
+.stage-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.stage-chip.approved .stage-dot { background: #10b981; }
+.stage-chip.awaiting .stage-dot { background: #f59e0b; }
+.stage-chip.empty .stage-dot { background: #d1d5db; }
+
+.version-banners { display: flex; flex-direction: column; gap: 6px; margin: 8px 14px 0; }
+.approved-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: #ecfdf5; border: 1px solid #34d399; color: #065f46; border-radius: 8px; padding: 8px 12px; }
+.approved-line { font-weight: 600; font-size: 13px; }
+.approved-sub { font-size: 12px; color: #047857; }
+.old-version-notice { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; background: #fffbeb; border: 1px solid #f59e0b; color: #92400e; border-radius: 8px; padding: 6px 12px; font-size: 13px; }
+
+.approve-box { margin: 10px 14px; display: flex; flex-direction: column; gap: 8px; background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.12); padding: 12px; }
+.approve-box .on { margin: 0; font-size: 13px; color: #374151; }
+.approve-box input { border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px 10px; font: inherit; }
+.approve-box .row { display: flex; gap: 8px; justify-content: flex-end; }
+
 .viewer-inner { position: relative; }
 .viewer-inner iframe { display: block; width: 100%; border: 0; }
 

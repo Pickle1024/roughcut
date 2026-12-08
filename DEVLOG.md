@@ -2,6 +2,35 @@
 
 One entry per step, written after browser testing. Facts only.
 
+## Step 5 — version approval, reopen and the stage strip (2026-12-08)
+
+Done:
+
+- Approve: `POST /api/share/:token/versions/:versionId/approve` with `{authorName}` — a client action on the latest version only. Records `approvedByName` + `approvedAt` (both columns existed since the init migration, no migration needed). Repeated approvals are idempotent and return the stored state. 400 without a client token or a valid name, 404 for a foreign version, 409 `not_latest` once a newer version exists. Client UI: an "Approve this version" button in the panel bar (latest and unlocked only) opens an inline confirm box — no `window.confirm`/`prompt` — that names the version's unresolved count when there is one, carries a name input prefilled from the stored comment name, and Confirm/Cancel; success refetches the payload.
+- Reopen: `POST /api/projects/:id/versions/:versionId/reopen` — editor only, latest approved version only, one click without a confirm. Clears both approval fields; commenting unlocks through the existing guards. 401 without the editor cookie, 409 `not_approved` / `not_latest`.
+- Approved visibility: a green banner renders above the content on both the client and the editor — "Approved by {name} · {localized date}" with "Comments are closed on this version." underneath — plus an "· approved" suffix in the version dropdown. On an old version that was approved back then, the green banner stacks above the amber old-version banner. The editor banner carries a "Reopen for comments" button. The round-2 amber content banner (viewer `contentNotice` prop) moved from inside the scroll area to panel-level banner rows, so it stays visible; the prop was removed.
+- Old-version notices: while the latest version is open, both roles list every older version that still has unresolved comments — "v1 still has N unresolved comments." with a Review button that switches the version dropdown; the lines disappear as comments get resolved.
+- Stage strip (shared `StageBar` component, both roles, read-only): "{X} of {Y} deliverables approved", or "Complete — all deliverables approved"; one chip per deliverable — approved / awaiting approval / not started, computed purely from each deliverable's latest version. Editor chips add "· N open" (unresolved on that latest version); client chips deliberately do not.
+- Payloads: the share and editor payloads now carry `approvedByName` and a per-version unresolved count (the query include already computed the count; the editor shape already exposed it).
+
+Test isolation:
+
+- New `docker-compose.test.yml`: a separate compose project (`-p roughcut-test`) with its own volumes and network, the app on 127.0.0.1:3001, a throwaway Postgres with no host port, full teardown via `down -v`. Every automated suite in this step ran only against that stack; the workspace stack received no test writes and got only a rebuild.
+- Why: earlier rounds' browser suites crashed mid-run, before reaching their cleanup steps, and left their test projects in the workspace — one film version carried the stale approved flag those suites set via psql, and the user opened that project and read the locked-version behavior as the video capture being broken (the incident in the entry below). Automated tests therefore never touch workspace data; they run against a throwaway stack that is destroyed afterwards.
+- All test scripts now require `BASE` and `TEST_DB_CONTAINER` from the environment — the hardcoded localhost:3000 / workspace container / credentials are gone, so pointing a script at the workspace stack by accident fails fast.
+
+Changed during manual testing:
+
+1. The user found there was no way to upload a new version of a text deliverable. The panel-bar "Upload new version" button had been gated with `format !== "TEXT"` since the Step 4 video commit — Step 3's condition was `!== "VIDEO"` (video did not exist yet), and the Step 4 refactor swapped the condition while switching the label to the FORMAT_RULES list, dropping text deliverables from the UI. HTML and video were unaffected. The gate is removed: every format shows the button, and a check asserting it on the Outline tab joined the Step 5 browser suite.
+
+Tested, passed (all on the isolated stack):
+
+- Step 5 API matrix (26 checks): payload carries per-version unresolved and null approval fields before approval; approve without client token / without name / unknown version 400/404; approve 200 with name and timestamp; idempotent repeat returns the same timestamp; comment, general comment and own-comment delete on an approved version 409; editor resolve and reopen-comment on an approved version still 200; reopen without cookie 401, on a non-approved version 409 `not_approved`, on the approved latest 200 clearing both fields with commenting restored 201; approve and reopen of an archived v1 409 `not_latest`; v2 approvable; per-version unresolved counts stay per-version (v1 3, v2 0).
+- Step 5 browser suite (26 checks, fresh project): client stage strip counts and chips (no "open" on the client); approve button on the latest; the confirm box names "still has 1 unresolved comment"; the banner shows who and when; capture is inert on the approved version (no selection button, closed footer); the dropdown shows "· approved"; the editor banner shows who approved and its stage chips carry open counts; Reopen clears the banner and the client comments again; the approve name is prefilled from the stored name on re-approve; uploading v2 after approval flips the chip back to awaiting and shows "v1 still has 2 unresolved comments · Review", which switches to v1 and stacks both banners there; no approve button on an archived version; the database ends with exactly one more approved row than the run started with.
+- Regression on the isolated stack: general-comments matrix 39, general-comments browser 34 (script updated: the approved-version note assertion moved from the removed panel-bar note to the new banner), selection browser 12, selection mobile 4, edit-drawing browser 38, drawing PATCH matrix 50.
+- Intermediate failures were test-script issues, not app bugs: the post-approval wait synchronized on a pre-existing card (a click does not await its POST — the pass now waits for the new card's text); an assertion expecting editor-only open counts on the client strip; a DOM-count check on a permanently-attached-but-hidden button instead of a visibility check; and a zsh loop harness that did not word-split the command string. A debug run that kept its project in the throwaway database made an absolute "exactly one approved row" assertion count two; the assertion is now relative.
+- `tsc --noEmit` clean; the image builds and the stack comes up healthy.
+
 ## Selected-text comments, video-flag incident cleanup (2026-12-08)
 
 Incident first, because it explains an app change in this entry:

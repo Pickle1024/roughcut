@@ -11,6 +11,8 @@ import DeliverableViewer, {
   type ViewerAnchor,
   type ViewerComment,
 } from "@/components/DeliverableViewer";
+import StageBar from "@/components/StageBar";
+import { fmtDateTime } from "@/lib/format";
 import {
   commitDrawingStroke,
   DRAWING_COLORS,
@@ -24,7 +26,7 @@ type ShareDeliverable = {
   name: string;
   format: "TEXT" | "HTML" | "VIDEO";
   position: number;
-  versions: { id: string; number: number; note: string | null; approvedAt: string | null; durationSec: number | null; createdAt: string }[];
+  versions: { id: string; number: number; note: string | null; approvedAt: string | null; approvedByName: string | null; durationSec: number | null; unresolved: number; createdAt: string }[];
   latestVersionId: string | null;
   unresolved: number;
 };
@@ -84,6 +86,10 @@ export default function ClientShareView({ token }: { token: string }) {
   const [drawBrush, setDrawBrush] = useState<DrawingBrush>("freehand");
   const [drawColor, setDrawColor] = useState<string>(DRAWING_COLORS[0]);
   const [drawArmed, setDrawArmed] = useState(false);
+  const [approveOpen, setApproveOpen] = useState(false);
+  const [approveName, setApproveName] = useState("");
+  const [approveBusy, setApproveBusy] = useState(false);
+  const [approveError, setApproveError] = useState("");
 
   const loadComments = useCallback(
     async (t: string, vid: string) => {
@@ -99,24 +105,25 @@ export default function ClientShareView({ token }: { token: string }) {
     [token]
   );
 
+  const loadPayload = useCallback(async () => {
+    const res = await fetch(`/api/share/${token}`, { cache: "no-store" });
+    if (res.status === 404) {
+      setNotFound(true);
+      return;
+    }
+    if (!res.ok) throw new Error("failed");
+    setPayload((await res.json()) as SharePayload);
+  }, [token]);
+
   useEffect(() => {
     const t = loadOrCreateClientToken();
     setClientToken(t);
     const savedName = localStorage.getItem("roughcut:name");
     if (savedName) setName(savedName);
     setHintDismissed(localStorage.getItem("roughcut:hint-dismissed") === "1");
-    fetch(`/api/share/${token}`, { cache: "no-store" })
-      .then(async (res) => {
-        if (res.status === 404) {
-          setNotFound(true);
-          return;
-        }
-        if (!res.ok) throw new Error("failed");
-        setPayload((await res.json()) as SharePayload);
-      })
-      .catch(() => setError("Could not load this project. Try refreshing."));
+    loadPayload().catch(() => setError("Could not load this project. Try refreshing."));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token]);
+  }, [token, loadPayload]);
 
   const deliverables = payload?.deliverables ?? [];
   const active = deliverables.find((d) => d.id === activeId) ?? deliverables[0] ?? null;
@@ -132,6 +139,12 @@ export default function ClientShareView({ token }: { token: string }) {
   const selected = versionsDesc.find((v) => v.id === selectedVersion[active?.id ?? ""]) ?? latest;
   const versionId = selected?.id ?? null;
   const isOld = Boolean(selected && latest && selected.number < latest.number);
+  // Shown while the client is on the latest version: every older version that
+  // still has unresolved comments, so "did I look at v1's notes?" is visible.
+  const olderUnresolved =
+    !isOld && latest
+      ? versionsDesc.filter((v) => v.number < latest.number && v.unresolved > 0)
+      : [];
 
   useEffect(() => {
     if (clientToken && versionId) {
@@ -470,6 +483,39 @@ export default function ClientShareView({ token }: { token: string }) {
     }
   }
 
+  function openApprove() {
+    setApproveName(name);
+    setApproveError("");
+    setApproveOpen(true);
+  }
+
+  async function submitApprove() {
+    if (!versionId || !clientToken || !approveName.trim()) return;
+    setApproveBusy(true);
+    setApproveError("");
+    try {
+      const res = await fetch(`/api/share/${token}/versions/${versionId}/approve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-roughcut-token": clientToken },
+        body: JSON.stringify({ authorName: approveName.trim() }),
+      });
+      if (res.ok) {
+        localStorage.setItem("roughcut:name", approveName.trim());
+        setName(approveName.trim());
+        setApproveOpen(false);
+        await loadPayload();
+      } else if (res.status === 409) {
+        setApproveError("This version can no longer be approved — a newer version exists.");
+      } else {
+        setApproveError("Could not approve. Try again.");
+      }
+    } catch {
+      setApproveError("Could not approve. Try again.");
+    } finally {
+      setApproveBusy(false);
+    }
+  }
+
   if (notFound) {
     return (
       <div className="page">
@@ -516,6 +562,17 @@ export default function ClientShareView({ token }: { token: string }) {
         </span>
         {unresolved > 0 && <span className="badge topbar-action">{unresolved} open</span>}
       </header>
+      {deliverables.length > 0 && (
+        <StageBar
+          items={deliverables.map((d) => {
+            const vs = [...d.versions].sort((a, b) => b.number - a.number);
+            const l = vs[0];
+            return l
+              ? { name: d.name, state: l.approvedAt ? ("approved" as const) : ("awaiting" as const) }
+              : { name: d.name, state: "empty" as const };
+          })}
+        />
+      )}
       {active && selected ? (
         <div className="panel">
           <div className="panel-bar">
@@ -529,17 +586,89 @@ export default function ClientShareView({ token }: { token: string }) {
                 <option key={v.id} value={v.id}>
                   v{v.number}
                   {v.id === latest?.id ? " · latest" : ""}
+                  {v.approvedAt ? " · approved" : ""}
                 </option>
               ))}
             </select>
-            {isOld || selected.approvedAt ? (
-              <span className="panel-bar-note">
-                {isOld
-                  ? `This is an older version (v${selected.number}). Comments are closed.`
-                  : "This version is approved. Comments are closed."}
-              </span>
-            ) : null}
+            {!isOld && !selected.approvedAt && (
+              <button type="button" className="primary panel-bar-action" onClick={openApprove}>
+                Approve this version
+              </button>
+            )}
           </div>
+
+          {approveOpen && !isOld && !selected.approvedAt && (
+            <form
+              className="approve-box"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void submitApprove();
+              }}
+            >
+              <p className="on">
+                {selected.unresolved > 0
+                  ? `This version still has ${selected.unresolved} unresolved comment${selected.unresolved === 1 ? "" : "s"}. `
+                  : ""}
+                Approve this version? It will be locked for new comments.
+              </p>
+              <input
+                value={approveName}
+                onChange={(e) => setApproveName(e.target.value)}
+                placeholder="Your name"
+                maxLength={60}
+              />
+              {approveError && <p className="err">{approveError}</p>}
+              <div className="row">
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={() => {
+                    setApproveOpen(false);
+                    setApproveError("");
+                  }}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="primary" disabled={approveBusy || !approveName.trim()}>
+                  Confirm
+                </button>
+              </div>
+            </form>
+          )}
+
+          {(selected.approvedAt || isOld || olderUnresolved.length > 0) && (
+            <div className="version-banners">
+              {!isOld &&
+                olderUnresolved.map((v) => (
+                  <div key={v.id} className="old-version-notice">
+                    <span>
+                      v{v.number} still has {v.unresolved} unresolved comment
+                      {v.unresolved === 1 ? "" : "s"}.
+                    </span>
+                    <button
+                      type="button"
+                      className="ghost btn-sm"
+                      onClick={() => setSelectedVersion((prev) => ({ ...prev, [active.id]: v.id }))}
+                    >
+                      Review
+                    </button>
+                  </div>
+                ))}
+              {selected.approvedAt && (
+                <div className="approved-banner">
+                  <span className="approved-line">
+                    Approved by {selected.approvedByName ?? "the client"} · {fmtDateTime(selected.approvedAt)}
+                  </span>
+                  <span className="approved-sub">Comments are closed on this version.</span>
+                </div>
+              )}
+              {isOld && (
+                <div className="warn-banner">
+                  This is an older version (v{selected.number}). Comments are closed.
+                </div>
+              )}
+            </div>
+          )}
 
           {selected.note && <div className="note-line">{selected.note}</div>}
           <DeliverableViewer
@@ -554,13 +683,6 @@ export default function ClientShareView({ token }: { token: string }) {
             captureEnabled={!isOld && !selected.approvedAt}
             format={active.format}
             durationSec={selected.durationSec}
-            contentNotice={
-              isOld
-                ? `This is an older version (v${selected.number}). Comments are closed.`
-                : selected.approvedAt
-                  ? "This version is approved. Comments are closed."
-                  : null
-            }
             onPick={onPick}
             onPickTime={onPickTime}
             onPickRange={onPickRange}

@@ -37,7 +37,7 @@ Docker Compose contains the Next.js app, PostgreSQL, and the files volume. The t
 ## Responsibilities
 
 - **Editor workspace** — password-protected dashboard where the editor creates projects, adds deliverables (name + format + order, max 12 per project), uploads versions with a short note (video uploads are stored raw, must be H.264/avc1, duration read from the mp4 header), resolves comments, and resets the share link.
-- **Client page** — no-login page behind a share token where the client views each deliverable's latest version (older versions read-only via a dropdown), comments without any mode switch (a persistent input box in the sidebar for whole-version comments, selecting a passage of text or hovering/clicking a picture for anchored comments, pausing the video or dragging the comment timeline for time comments), and approves.
+- **Client page** — no-login page behind a share token where the client views each deliverable's latest version (older versions read-only via a dropdown), comments without any mode switch (a persistent input box in the sidebar for whole-version comments, selecting a passage of text or hovering/clicking a picture for anchored comments, pausing the video or dragging the comment timeline for time comments), sees the per-deliverable stage strip, sees which older versions still have unresolved comments, and approves the latest version through an inline confirm box (no native dialogs).
 - **Sandboxed iframe** — renders the uploaded HTML (or converted text deliverable) with `sandbox="allow-scripts"` and no other privileges; reports click positions and text-selection ranges (element paths + textContent offsets, with the range re-resolved and verified against the stored quote when comments are restored) to the parent via postMessage and receives jump-to-anchor commands back, with all messages treated as untrusted UI hints, never as data.
 - **Next.js app** — the only writer of state: validates every request (anchor shape by format, version lock, tokens), enforces the three-tier external-link rule at upload, and serves files with a sandboxing CSP header.
 - **Prisma** — typed query layer over the four tables; carries no business rules.
@@ -66,7 +66,7 @@ Editor routes authenticate with a session cookie (single password); client route
 | POST | `/api/projects/:id/deliverables/:deliverableId/versions` | 201, version JSON; multipart file + optional `note` (≤500 chars, multiline); rules depend on the deliverable's format: TEXT `.md`/`.markdown` ≤2 MB, HTML `.html` ≤25 MB with external-link check, VIDEO `.mp4` ≤200 MB (ftyp + avc1 codec sniffed, duration parsed from the mvhd box) | 400 bad file or non-H.264 codec, 401, 404, 413 too large, 422 external links rejected (URL list in body) |
 | GET | `/api/projects/:id/comments` | JSON list, filterable by status and version; video comments carry `timeSec` / `endTimeSec` | 401, 404 |
 | PATCH | `/api/comments/:id` | 200, comment JSON (`resolved` set/unset — works on archived versions) | 400, 401, 404 |
-| POST | `/api/versions/:id/reopen` | 200, version JSON (`approvedAt` cleared) | 401, 404, 409 not latest or not locked |
+| POST | `/api/projects/:id/versions/:versionId/reopen` | 200, version JSON (`approvedAt` and `approvedByName` cleared, comments unlocked) | 401, 404, 409 not latest or not approved |
 | GET | `/api/versions/:id/file` | file stream with sandbox CSP headers (converted text / injected HTML / mp4 with Range support, 206 Partial Content) | 401, 404 |
 
 **Client (share token in path)**
@@ -79,7 +79,7 @@ Editor routes authenticate with a session cookie (single password); client route
 | POST | `/api/share/:token/versions/:versionId/comments` | 201, comment JSON; `anchor` is optional — omit (or `null`) for a general comment on the whole version; text/HTML also accept `anchor.selection` (`{startPath, startOffset, endPath, endOffset, text}`) for a comment on a selected passage | 400 invalid anchor for this version's kind, drawing without a time anchor, 404, 409 version approved or superseded (archived) |
 | PATCH | `/api/share/:token/comments/:id` | 200, comment JSON; accepts `body` always, and `drawing` on video comments (same validation as create; `null` or an empty stroke list removes the drawing; omitted = keep). Time and element anchors are not editable. Only the commenter's own unresolved comments on the latest unlocked version | 400 (invalid body/drawing, drawing on text/HTML comment), 404 (not theirs), 409 version approved or superseded or comment resolved |
 | DELETE | `/api/share/:token/comments/:id` | 204; only the commenter's own unresolved comments | 404, 409 version approved or superseded |
-| POST | `/api/share/:token/versions/:versionId/approve` | 200, version JSON (`approvedAt` set, version locked) | 404, 409 already approved or not the latest version |
+| POST | `/api/share/:token/versions/:versionId/approve` | 200, version JSON (`approvedAt` set, `approvedByName` recorded, version locked; repeated approvals are idempotent and return the stored state) | 400 missing client token or name, 404, 409 not the latest version |
 
 Comment and anchor validation happens server-side on every write: the anchor is optional (all anchor/time fields null = general comment on the whole version, allowed for every format); when present it must match the parent version's deliverable format (element fields for text/HTML image comments, `anchor.selection` for text/HTML selection comments, time fields for video with bounds against the version's duration; path length/depth; end after start); a drawing is only accepted on video comments that carry a time anchor; approving with unresolved comments is allowed and counted server-side. A version with a newer sibling is archived: client writes on it — comment, edit, delete, approve — return 409, and the editor can only reopen the latest version.
 
@@ -126,10 +126,10 @@ sequenceDiagram
     Note over P: same share link, client reloads — V2 is latest
     P->>A: GET /api/share/:token
     A-->>P: V2 payload + V1 unresolved count
-    P->>P: approve dialog (confirms N unresolved on V1)
-    P->>A: POST /api/share/:token/versions/:v2/approve
-    A->>A: check V2 is latest and not already approved
-    A->>A: set approvedAt, lock comments
+    P->>P: approve dialog (inline confirm; names N unresolved on V2)
+    P->>A: POST /api/share/:token/versions/:v2/approve (authorName)
+    A->>A: check V2 is latest (already-approved approvals are idempotent)
+    A->>A: set approvedAt and approvedByName, lock comments
     A-->>P: 200 version JSON (locked) — stage advances
 ```
 
@@ -163,7 +163,7 @@ erDiagram
         string   note "optional upload note, max 500 chars, multiline"
         float    durationSec "video only"
         datetime approvedAt "null = awaiting approval; set = locked"
-        string   approvedByName
+        string   approvedByName "who approved, shown on the version; null until approved"
         datetime createdAt
         string   deliverableId FK
     }
@@ -187,7 +187,7 @@ erDiagram
     }
 ```
 
-Deliverables are created by the editor with a name unique per project (database unique constraint on `(projectId, name)`) and a format fixed at creation; tab order is the `position` column, normalized to 0..n-1 by the API after every create, delete and move. A comment's anchor must match its parent version's deliverable format (element fields, selection range, or time fields for video) or be absent entirely for a general comment on the whole version, and is validated in the API — shapes and bounds only, no ordering comparison between the range's start and end paths (the iframe resolves both positions and treats collapsed or unresolvable ranges as "not found"). Selection anchors store the exact range plus the quote (whitespace-collapsed, ≤500 chars) in `anchorText`; because version files are immutable, the viewer rebuilds the highlight deterministically from the offsets and verifies the rebuilt text against the stored quote — on mismatch it refuses to draw a misplaced highlight and says so on the comment card. Approving a version sets `approvedAt`, which locks new comments; reopening clears it. Deleting a deliverable cascades to its versions and comments in the database first, then removes the recorded files from the volume; deleting a project cascades everything and then removes the project's directory.
+Deliverables are created by the editor with a name unique per project (database unique constraint on `(projectId, name)`) and a format fixed at creation; tab order is the `position` column, normalized to 0..n-1 by the API after every create, delete and move. A comment's anchor must match its parent version's deliverable format (element fields, selection range, or time fields for video) or be absent entirely for a general comment on the whole version, and is validated in the API — shapes and bounds only, no ordering comparison between the range's start and end paths (the iframe resolves both positions and treats collapsed or unresolvable ranges as "not found"). Selection anchors store the exact range plus the quote (whitespace-collapsed, ≤500 chars) in `anchorText`; because version files are immutable, the viewer rebuilds the highlight deterministically from the offsets and verifies the rebuilt text against the stored quote — on mismatch it refuses to draw a misplaced highlight and says so on the comment card. Approving a version (client action, on the latest version only, with the client's name recorded in `approvedByName`) sets `approvedAt`, which locks new comments; approving again is a no-op. The editor can reopen only the latest approved version, clearing both fields; older (archived) versions stay read-only regardless. Both sides show a stage strip computed purely from each deliverable's latest version: approved / awaiting / no files yet, with per-deliverable unresolved counts on the editor side only. Deleting a deliverable cascades to its versions and comments in the database first, then removes the recorded files from the volume; deleting a project cascades everything and then removes the project's directory.
 
 ## Failure cases
 

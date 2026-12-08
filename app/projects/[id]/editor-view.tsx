@@ -3,13 +3,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import DeliverableViewer, { type ViewerComment } from "@/components/DeliverableViewer";
+import StageBar from "@/components/StageBar";
+import { fmtDateTime } from "@/lib/format";
 
 type EditorDeliverable = {
   id: string;
   name: string;
   format: "TEXT" | "HTML" | "VIDEO";
   position: number;
-  versions: { id: string; number: number; note: string | null; approvedAt: string | null; durationSec: number | null; unresolved: number }[];
+  versions: { id: string; number: number; note: string | null; approvedAt: string | null; approvedByName: string | null; durationSec: number | null; unresolved: number }[];
   unresolved: number;
 };
 
@@ -106,6 +108,12 @@ export default function EditorProjectView({ projectId }: { projectId: string }) 
   const versionComments = selected ? comments.filter((c) => c.versionId === selected.id) : [];
   const unresolvedCount = versionComments.filter((c) => !c.resolved).length;
   const activeIndex = active ? deliverables.findIndex((d) => d.id === active.id) : -1;
+  // While on the latest version: older versions that still have unresolved comments.
+  const olderUnresolved =
+    latest && selected?.id === latest.id
+      ? versionsDesc.filter((v) => v.number < latest.number && v.unresolved > 0)
+      : [];
+  const selectedApproved = Boolean(selected?.approvedAt);
 
   async function createDeliverable(name: string, format: EditorDeliverable["format"]) {
     setError("");
@@ -257,6 +265,22 @@ export default function EditorProjectView({ projectId }: { projectId: string }) 
     }
   }
 
+  async function reopenVersion(versionId: string) {
+    setError("");
+    const res = await fetch(`/api/projects/${projectId}/versions/${versionId}/reopen`, {
+      method: "POST",
+    });
+    if (res.ok) {
+      await loadProject();
+    } else if (res.status === 401) {
+      setStatus("unauthorized");
+    } else if (res.status === 409) {
+      setError("Could not reopen: only the latest approved version can be reopened.");
+    } else {
+      setError("Could not reopen the version.");
+    }
+  }
+
   function pickFile(deliverable: EditorDeliverable) {
     const input = fileRef.current;
     if (!input) return;
@@ -346,6 +370,22 @@ export default function EditorProjectView({ projectId }: { projectId: string }) 
         )}
         {selected && <span className="badge topbar-action">{unresolvedCount} unresolved</span>}
       </header>
+      {deliverables.length > 0 && (
+        <StageBar
+          showOpen
+          items={deliverables.map((d) => {
+            const vs = [...d.versions].sort((a, b) => b.number - a.number);
+            const l = vs[0];
+            return l
+              ? {
+                  name: d.name,
+                  state: l.approvedAt ? ("approved" as const) : ("awaiting" as const),
+                  open: l.unresolved,
+                }
+              : { name: d.name, state: "empty" as const };
+          })}
+        />
+      )}
       {menuOpen && active && (
         <>
           <div className="menu-overlay" onClick={() => setMenuOpen(false)} />
@@ -552,25 +592,59 @@ export default function EditorProjectView({ projectId }: { projectId: string }) 
                     <option key={v.id} value={v.id}>
                       v{v.number}
                       {v.id === latest?.id ? " · latest" : ""}
+                      {v.approvedAt ? " · approved" : ""}
                       {v.unresolved > 0 ? ` · ${v.unresolved} open` : ""}
                     </option>
                   ))}
                 </select>
-                {active.format !== "TEXT" && (
-                  <button
-                    type="button"
-                    className="ghost panel-bar-action"
-                    disabled={uploading}
-                    onClick={() => pickFile(active)}
-                  >
-                    {uploading
-                      ? "Uploading…"
-                      : `Upload new version of ${active.name} (${FORMAT_RULES[active.format].label})`}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className="ghost panel-bar-action"
+                  disabled={uploading}
+                  onClick={() => pickFile(active)}
+                >
+                  {uploading
+                    ? "Uploading…"
+                    : `Upload new version of ${active.name} (${FORMAT_RULES[active.format].label})`}
+                </button>
               </>
             )}
           </div>
+          {selectedApproved && selected && (
+            <div className="version-banners">
+              <div className="approved-banner">
+                <span className="approved-line">
+                  Approved by {selected.approvedByName ?? "the client"} · {fmtDateTime(selected.approvedAt as string)}
+                </span>
+                <button
+                  type="button"
+                  className="ghost btn-sm"
+                  onClick={() => void reopenVersion(selected.id)}
+                >
+                  Reopen for comments
+                </button>
+              </div>
+            </div>
+          )}
+          {olderUnresolved.length > 0 && (
+            <div className="version-banners">
+              {olderUnresolved.map((v) => (
+                <div key={v.id} className="old-version-notice">
+                  <span>
+                    v{v.number} still has {v.unresolved} unresolved comment
+                    {v.unresolved === 1 ? "" : "s"}.
+                  </span>
+                  <button
+                    type="button"
+                    className="ghost btn-sm"
+                    onClick={() => setSelectedVersion((prev) => ({ ...prev, [active.id]: v.id }))}
+                  >
+                    Review
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
           {selected.note && <div className="note-line">{selected.note}</div>}
           <DeliverableViewer
             key={selected.id}
