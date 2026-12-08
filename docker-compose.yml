@@ -22,6 +22,10 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-roughcut}:${POSTGRES_PASSWORD:-roughcut}@db:5432/${POSTGRES_DB:-roughcut}
       FILES_DIR: ${FILES_DIR:-/data/files}
       APP_URL: ${APP_URL:-}
+      # Next's standalone server binds to $HOSTNAME, which Docker sets to the
+      # container id — pin it so the app is reachable as localhost from inside
+      # (e.g. by the seed script):
+      HOSTNAME: 0.0.0.0
     ports:
       - "3000:3000"
     volumes:

@@ -24,6 +24,7 @@ services:
       DATABASE_URL: postgresql://roughcut_test:test-password@db:5432/roughcut_test
       FILES_DIR: /data/files
       APP_URL: http://localhost:3001
+      HOSTNAME: 0.0.0.0
     ports:
       - "127.0.0.1:3001:3000"
     volumes:
