@@ -20,6 +20,19 @@ export type ValidatedVideoAnchor = {
   endTimeSec: number | null;
 };
 
+// Exact range of a selected passage: element paths + offsets into each element's
+// textContent. Versions are immutable files, so this rebuilds the highlight
+// deterministically without searching for the text.
+export type AnchorRange = {
+  startPath: string;
+  startOffset: number;
+  endPath: string;
+  endOffset: number;
+};
+
+export const MAX_ANCHOR_RANGE_TEXT = 500;
+const MAX_RANGE_OFFSET = 1_000_000;
+
 export type ClientComment = {
   id: string;
   authorName: string;
@@ -31,6 +44,7 @@ export type ClientComment = {
     yPct: number;
     timeSec: number | null;
     endTimeSec: number | null;
+    range: AnchorRange | null;
   };
   drawing: unknown;
   resolved: boolean;
@@ -78,6 +92,25 @@ export function validateAnchorForFormat(anchor: ValidatedAnchor, format: string)
 const MAX_TIME_SEC = 86400;
 const DURATION_SLACK_SEC = 0.25;
 
+// Shape and bounds only: the start/end order across different elements is not
+// compared — the iframe resolves both positions and collapses impossible ranges.
+export function parseSelection(raw: unknown): { range: AnchorRange; text: string } | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const s = raw as Record<string, unknown>;
+  const startPath = asString(s.startPath, 500);
+  const endPath = asString(s.endPath, 500);
+  const startOffset = asNumber(s.startOffset);
+  const endOffset = asNumber(s.endOffset);
+  const text = asString(s.text, MAX_ANCHOR_RANGE_TEXT);
+  if (!startPath || !endPath || !text) return null;
+  if (startPath.split(">").length > 64 || endPath.split(">").length > 64) return null;
+  if (startOffset === null || endOffset === null) return null;
+  if (!Number.isInteger(startOffset) || !Number.isInteger(endOffset)) return null;
+  if (startOffset < 0 || startOffset > MAX_RANGE_OFFSET) return null;
+  if (endOffset < 0 || endOffset > MAX_RANGE_OFFSET) return null;
+  return { range: { startPath, startOffset, endPath, endOffset }, text };
+}
+
 export function parseVideoAnchor(raw: unknown): ValidatedVideoAnchor | null {
   if (typeof raw !== "object" || raw === null) return null;
   const a = raw as Record<string, unknown>;
@@ -115,6 +148,7 @@ export function toClientComment(comment: Comment, own: boolean): ClientComment {
       yPct: comment.anchorY ?? 50,
       timeSec: comment.timeSec,
       endTimeSec: comment.endTimeSec,
+      range: (comment.anchorRange as AnchorRange | null) ?? null,
     },
     drawing: comment.drawing ?? null,
     resolved: comment.resolvedAt !== null,

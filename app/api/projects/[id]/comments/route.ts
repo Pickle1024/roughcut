@@ -48,6 +48,7 @@ export async function GET(request: Request, { params }: RouteProps): Promise<Res
         yPct: c.anchorY ?? 50,
         timeSec: c.timeSec,
         endTimeSec: c.endTimeSec,
+        range: (c.anchorRange as { startPath: string; startOffset: number; endPath: string; endOffset: number } | null) ?? null,
       },
       drawing: c.drawing ?? null,
       resolved: c.resolvedAt !== null,

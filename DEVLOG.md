@@ -2,6 +2,58 @@
 
 One entry per step, written after browser testing. Facts only.
 
+## Selected-text comments, video-flag incident cleanup (2026-12-08)
+
+Incident first, because it explains an app change in this entry:
+
+- The previous entry's browser suite crashed mid-run several times during development, before reaching its cleanup step; those runs' leftover projects ("General-comments browser …") stayed in the workspace, and in four of them the film version carried the stale `approvedAt` flag the suite sets via psql for its approved-version checks. The workspace lists projects newest-first, so the top of the list was test debris. The user opened one of these projects, saw "Comment at" missing and the timeline inert on the film tab (exactly the locked-version behavior, correct by design — verified by driving the leftover project in real Chrome), and read it as the video capture being broken; the outline/storyboard tabs of the same project stayed open, matching what they reported.
+- Fix: deleted the 12 leftover test projects via the API (the user's own manual-test projects kept); verified zero rows with `approvedAt` in the database. App change so a locked version can no longer be mistaken for a broken one: an amber "This version is approved. Comments are closed." / "This is an older version (vN). Comments are closed." banner now renders directly above the content in the viewer (`contentNotice` prop), in addition to the small panel-bar note.
+
+Done:
+
+- Selected-text comments on TEXT/HTML deliverables: selecting a passage shows a floating "Comment" button above the selection's first line (positioned to stay clear of the mobile system selection menu; the button prevents default on mousedown so clicking it does not collapse the selection). Clicking it snapshots the exact range — start/end element paths plus offsets into each element's `textContent` — and the quote (whitespace-collapsed, ≤500 chars), and sends them to the parent; the box header shows the quote. The snapshot survives the selection being cleared by typing.
+- Storage: new nullable `Comment.anchorRange` JSONB column (migration `20261207110000_comment_anchor_range`); quote in `anchorText`. Server validation is shape and bounds only (paths ≤500 chars / 64 `>` segments, integer offsets 0..1,000,000, non-empty quote) with no ordering comparison between start and end paths; collapsed or unresolvable ranges are handled on restore, not rejected. Element comments, selection comments and general comments coexist; "general" now means no time AND no path AND no range. Selection comments are never general, keep the normal edit/delete rules, and PATCH keeps the range untouched.
+- Restore: the viewer sends every stored range (plus the pending draft) to the iframe; the iframe resolves both positions via a TreeWalker, rebuilds the DOM range, and verifies the rebuilt text against the stored quote — only verified ranges report client-rects. The viewer draws amber highlight rectangles over the passage plus a pin on the first line; card/pin clicks scroll the viewer to the highlight. On mismatch or missing elements nothing is drawn and the card shows "Couldn't find this passage on the page". While the comment box is open the pending selection draws in blue (the native selection collapses as soon as the form takes focus).
+- Window resize re-measures pins and highlights: the viewer re-sends both locate messages on resize.
+- Hint and empty-state copy for text/HTML changed to "Select text to comment on a specific spot, or just write below." (video wording unchanged). Locked-version banner as above.
+
+Changed during testing:
+
+1. Protocol mismatch: the client sent the quote as `anchor.text` next to `anchor.selection` while the server looked for it inside the selection object — every post 400'd. Unified: the quote lives inside `anchor.selection` (`{startPath, startOffset, endPath, endOffset, text}`), the same shape the overlay script sends.
+2. The selection button was measured while `display: none` (offsetHeight 0), landing flush on the selection instead of 35px above it. It is now shown first, then measured and positioned.
+3. The preview iframe had no width rule, so it sat at the browser default 300px regardless of the window — content never filled the content area and never reflowed on resize (pre-existing layout bug caught by the resize check). `.viewer-inner iframe { width: 100%; display: block; border: 0; }`.
+
+Tested, passed:
+
+- API matrix extended to 39 checks: selection anchor 201 on TEXT and HTML with exact range round-trip (share and editor lists); negative offset, non-integer offset, empty quote, missing quote, path deeper than 64 segments, garbage selection, selection anchor on VIDEO all 400 `invalid_anchor`; start==end offsets accepted (shape only); own selection comment edit 200 keeps the range.
+- Selection browser suite (Playwright, system Chrome, fresh project deleted after; 12 checks): a real mouse drag-select shows the Comment button above the selection; the box header carries the quote; the pending highlight draws while the box is open; posting renders card + amber highlight + pin; reload rebuilds both; resizing 1440→900 re-measures the highlight so it moves with its text (asserted on a heading far down the page that actually rewraps) with no false mismatch; editing the comment keeps the anchor; a server-side corrupted `endOffset` draws no highlight and the card says the passage could not be found.
+- Mobile 375×812 (4 checks): button above the selection and inside the viewport, comment box inside the viewport, post and highlight work.
+- Regression: general-comments browser suite 34/34 (script updated for the new text hint wording and for the second overlay button), edit-drawing browser 38/38, drawing PATCH matrix 50/50, general-comments API matrix 39/39. Intermediate failures were in the test scripts, not the app: an old expected hint string, a strict-mode two-button match after the selection button was added, and a stale frame handle after an in-suite reload ("browser has been closed").
+- `tsc --noEmit` and `next build` clean; container rebuilt.
+
+## Modeless commenting and general comments (2026-12-07)
+
+Done:
+
+- General comments: POST `/api/share/:token/versions/:id/comments` accepts a missing (or `null`) anchor for every format — all anchor/time fields stay null, no migration needed (the columns were already nullable). A drawing is only accepted on video comments that carry a time anchor: a drawing on an anchor-less video comment is 400 `drawing_needs_anchor`. Existing element/time anchor rules unchanged.
+- Client sidebar: a persistent comment box at the bottom (name + body + Post) posts whole-version comments; on locked versions (archived or approved) it is replaced by "Comments are closed on this version." General comments render with a "General" badge and clicking them does not jump.
+- Comment mode removed: the toggle is gone from the client page. The viewer prop is now `captureEnabled` — true on the client for unlocked latest versions, false for the editor (the editor preview shows no comment affordances at all). The panel bar now also says "This version is approved. Comments are closed." for approved latest versions.
+- Image comments without a mode: the injected overlay shows a floating "Comment" button at the top-right of a hovered picture, and clicks are captured on pictures only — plain text clicks do nothing (the overlay no longer treats every block as a target, which is what the mode toggle used to guard). The button snapshots its target element, so the anchor survives the hover ending. On touch, tapping a picture opens the box directly.
+- Timeline drag: pressing the comment timeline (not on a pin) and dragging creates a range — live blue preview band while dragging, below 0.5 s treated as accidental and ignored; the playhead never moves; the resulting end time is prefilled into the existing range-end input, which is now always visible in the comment box (previously single-point only) and stays editable/clearable. On locked versions capture, drag and the "Comment at" button are all inert.
+- First-time hint: a dismissible line at the top of the sidebar, worded per format ("Pause the video to comment on a specific spot, or just write below." / "Click a picture to comment on that spot, or just write below."); × stores `roughcut:hint-dismissed` in localStorage. Empty-state copy rewritten without the mode language.
+
+Changed during testing:
+
+1. First cut dropped the drag range on submit: `submitTime` only read the range-end input, so a drag-created range posted as a single point. The drag now prefills that input (still editable/clearable) and the input row shows for every comment. Caught by the browser matrix ("range pin appears" failing), not by eyeballing.
+
+Tested, passed:
+
+- API matrix (node, tmp dir; fresh project, deleted after — see the incident note in the selection-comments entry about runs that crashed before their cleanup step; 25 checks): general comments 201 on TEXT/HTML/VIDEO with all anchor fields null, explicit `anchor: null` identical; drawing on an anchor-less video comment 400 `drawing_needs_anchor`; drawing with a time anchor 201; drawing on TEXT 400; element/time anchors unchanged (201/400 as before); empty body/name 400; share and editor comment lists carry general comments with null anchors and leak no token/hash; other-token PATCH 404; own edit 200 keeping the null anchor; resolve 200 → edit 409 → reopen 200; general comment on an archived version 409 `version_locked`; delete own general 204.
+- Browser (Playwright, system Chrome; fresh project per run, deleted after; 34 checks): no mode toggle anywhere; hint text follows the active format (text → picture → video variants); general post clears the box and renders the badge; clicking a general card does not seek the video; hovering a picture shows the Comment button, clicking it opens the anchored box and posts a pin; clicking text opens nothing; a paused video shows "Comment at 0:15" with no mode; the timeline drag shows the preview band, opens "Comment at 0:20 – 0:29" and posts a range pin; tiny drags are ignored; drags never move the playhead; hint dismissal survives a reload; on an archived version and on an approved version (flag set/cleared via psql — the approve UI is Step 5) the footer is closed and capture button/drag are inert; the editor preview shows no Comment button on hover while the editor sidebar shows general comments (badge) and can resolve them; 375px keeps hint, footer box and drag usable.
+- Regression on the changed code: the edit-drawing browser suite (38 checks) and the drawing PATCH matrix (50 checks) re-ran green.
+- Intermediate failures were in the test scripts, not the app: an upload helper missing `await` on `.json()`, a badge assertion fighting CSS `text-transform`, drags starting on an existing pin, tab selections after reloads, and the editor page not being signed in. One initial matrix run failed during setup before debug prints existed; the unchanged script then passed three consecutive full runs, so it was treated as a harness flake and not reproduced.
+- `tsc --noEmit` and `next build` clean.
+
 ## Step 4 — editing the drawing on posted video comments (2026-12-07)
 
 Done:

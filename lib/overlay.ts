@@ -15,11 +15,19 @@ export function injectOverlay(html: string): string {
 export const OVERLAY_SCRIPT = `<script>
 (function () {
   'use strict';
-  var BLOCK = 'p,h1,h2,h3,h4,h5,h6,li,dt,dd,td,th,img,figure,figcaption,blockquote,pre,table';
   var HIGHLIGHT_MS = 1600;
   var mode = false;
+  var hoverImg = null;
+  var hideTimer = null;
   var styleEl = document.createElement('style');
-  styleEl.textContent = '.roughcut-mode, .roughcut-mode * { cursor: crosshair !important; }';
+  styleEl.textContent = [
+    '.roughcut-comment-btn {',
+    '  position: absolute; z-index: 2147483647; padding: 4px 10px;',
+    '  font: 600 12px system-ui, -apple-system, "Segoe UI", sans-serif; color: #111827;',
+    '  background: #f59e0b; border: 2px solid #fff; border-radius: 999px;',
+    '  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); cursor: pointer; }',
+    '.roughcut-comment-btn:hover { background: #d97706; }'
+  ].join('\\n');
   document.head.appendChild(styleEl);
 
   function send(msg) {
@@ -61,12 +69,7 @@ export const OVERLAY_SCRIPT = `<script>
     setTimeout(function () { el.style.outline = ''; el.style.outlineOffset = ''; }, HIGHLIGHT_MS);
   }
 
-  document.addEventListener('click', function (e) {
-    var a = e.target && e.target.closest ? e.target.closest('a') : null;
-    if (a) e.preventDefault();
-    if (!mode) return;
-    var el = (e.target && e.target.closest) ? e.target.closest(BLOCK) : null;
-    if (!el) el = document.body;
+  function pickFor(el, xPct, yPct) {
     var r = el.getBoundingClientRect();
     var text = el.innerText || el.alt || '';
     send({
@@ -74,19 +77,225 @@ export const OVERLAY_SCRIPT = `<script>
       payload: {
         path: pathFor(el),
         text: String(text).replace(/\\s+/g, ' ').trim().slice(0, 200),
-        xPct: r.width ? ((e.clientX - r.left) / r.width) * 100 : 50,
-        yPct: r.height ? ((e.clientY - r.top) / r.height) * 100 : 50,
+        xPct: r.width ? xPct : 50,
+        yPct: r.height ? yPct : 50,
         rect: docRect(el)
       }
     });
+  }
+
+  var pickBtn = document.createElement('button');
+  pickBtn.type = 'button';
+  pickBtn.className = 'roughcut-comment-btn';
+  pickBtn.textContent = 'Comment';
+  pickBtn.style.display = 'none';
+  pickBtn.addEventListener('mousedown', function (e) { e.preventDefault(); });
+  pickBtn.addEventListener('mouseenter', function () { if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; } });
+  pickBtn.addEventListener('click', function (e) {
+    e.preventDefault();
+    e.stopPropagation();
+    var el = hoverImg;
+    hidePickBtn();
+    if (mode && el && el.isConnected) pickFor(el, 50, 50);
+  });
+  document.body.appendChild(pickBtn);
+
+  function hidePickBtn() {
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+    hoverImg = null;
+    pickBtn.style.display = 'none';
+  }
+
+  function showPickBtn(el) {
+    hoverImg = el;
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+    var r = docRect(el);
+    pickBtn.style.display = 'block';
+    pickBtn.style.left = Math.max(r.left + r.width - pickBtn.offsetWidth - 6, r.left) + 'px';
+    pickBtn.style.top = Math.max(r.top + 6, 0) + 'px';
+  }
+
+  document.addEventListener('mouseover', function (e) {
+    if (!mode) return;
+    var img = (e.target && e.target.closest) ? e.target.closest('img') : null;
+    if (img) {
+      showPickBtn(img);
+    } else if (hoverImg && e.target !== pickBtn) {
+      if (hideTimer) clearTimeout(hideTimer);
+      hideTimer = setTimeout(hidePickBtn, 250);
+    }
   }, true);
+
+  document.addEventListener('click', function (e) {
+    var a = e.target && e.target.closest ? e.target.closest('a') : null;
+    if (a) e.preventDefault();
+    if (!mode) return;
+    var el = (e.target && e.target.closest) ? e.target.closest('img') : null;
+    if (!el) return;
+    var r = el.getBoundingClientRect();
+    pickFor(
+      el,
+      r.width ? ((e.clientX - r.left) / r.width) * 100 : 50,
+      r.height ? ((e.clientY - r.top) / r.height) * 100 : 50
+    );
+  }, true);
+
+  // --- Selected text comments -------------------------------------------------
+  // A non-collapsed text selection gets a Comment button above its first line.
+  // The exact range (element paths + textContent offsets) is snapshotted when the
+  // button shows, so the anchor survives the selection being cleared by the form.
+  var selBtn = document.createElement('button');
+  selBtn.type = 'button';
+  selBtn.className = 'roughcut-comment-btn roughcut-sel-btn';
+  selBtn.textContent = 'Comment';
+  selBtn.style.display = 'none';
+  selBtn.addEventListener('mousedown', function (e) { e.preventDefault(); });
+  selBtn.addEventListener('click', function (e) {
+    e.preventDefault();
+    e.stopPropagation();
+    var snap = selSnap;
+    hideSelBtn();
+    if (mode && snap) {
+      send({
+        type: 'pickSelection',
+        payload: {
+          startPath: snap.startPath, startOffset: snap.startOffset,
+          endPath: snap.endPath, endOffset: snap.endOffset, text: snap.text
+        }
+      });
+    }
+  });
+  document.body.appendChild(selBtn);
+
+  var selSnap = null;
+  var selDebounce = null;
+
+  function hideSelBtn() {
+    if (selDebounce) { clearTimeout(selDebounce); selDebounce = null; }
+    selSnap = null;
+    selBtn.style.display = 'none';
+  }
+
+  function elementFor(node) {
+    return node && node.nodeType === 3 ? node.parentElement : node;
+  }
+
+  // Offset of (node, offsetInNode) within el's full textContent.
+  function textOffset(el, node, offsetInNode) {
+    var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null);
+    var n, pos = 0;
+    while ((n = walker.nextNode())) {
+      if (n === node) return pos + offsetInNode;
+      pos += n.nodeValue.length;
+    }
+    return -1;
+  }
+
+  function snapshotSelection() {
+    var sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+    var r = sel.getRangeAt(0);
+    var startEl = elementFor(r.startContainer);
+    var endEl = elementFor(r.endContainer);
+    if (!startEl || !endEl) return null;
+    if (!startEl.closest || !startEl.closest('body')) return null;
+    if (startEl.closest('.roughcut-comment-btn')) return null;
+    var so = textOffset(startEl, r.startContainer, r.startOffset);
+    var eo = textOffset(endEl, r.endContainer, r.endOffset);
+    if (so < 0 || eo < 0) return null;
+    var text = String(sel).replace(/\\s+/g, ' ').trim().slice(0, 500);
+    if (!text) return null;
+    var rects = [];
+    var crs = r.getClientRects();
+    for (var i = 0; i < crs.length; i++) {
+      if (crs[i].width > 0 && crs[i].height > 0) {
+        rects.push({
+          left: crs[i].left + window.scrollX, top: crs[i].top + window.scrollY,
+          width: crs[i].width, height: crs[i].height
+        });
+      }
+    }
+    if (!rects.length) rects.push(docRect(startEl));
+    return {
+      startPath: pathFor(startEl), startOffset: so,
+      endPath: pathFor(endEl), endOffset: eo,
+      text: text, rects: rects
+    };
+  }
+
+  function onSelectionSettled() {
+    selDebounce = null;
+    if (!mode) return;
+    var snap = snapshotSelection();
+    if (!snap) { selSnap = null; selBtn.style.display = 'none'; return; }
+    selSnap = snap;
+    // Measure after making it visible: offsetHeight is 0 while display:none.
+    selBtn.style.display = 'block';
+    var first = snap.rects[0];
+    var bw = selBtn.offsetWidth, bh = selBtn.offsetHeight;
+    // Above the first line so the mobile selection menu never covers it.
+    var top = first.top - bh - 8;
+    if (top < 0) top = first.top + first.height + 8;
+    selBtn.style.left = Math.max(Math.min(first.left, document.documentElement.clientWidth - bw - 4), 4) + 'px';
+    selBtn.style.top = top + 'px';
+  }
+
+  document.addEventListener('selectionchange', function () {
+    if (!mode) return;
+    if (selDebounce) clearTimeout(selDebounce);
+    selDebounce = setTimeout(onSelectionSettled, 250);
+  });
+  window.addEventListener('scroll', hideSelBtn, true);
+  window.addEventListener('resize', hideSelBtn);
+
+  function resolveTextPosition(path, offset) {
+    var el = null;
+    try { el = document.querySelector(path); } catch (err) {}
+    if (!el) return null;
+    var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null);
+    var n, pos = 0, last = null;
+    while ((n = walker.nextNode())) {
+      if (pos + n.nodeValue.length >= offset) return { node: n, offset: offset - pos };
+      pos += n.nodeValue.length;
+      last = n;
+    }
+    if (offset === pos && last) return { node: last, offset: last.nodeValue.length };
+    return null;
+  }
+
+  function resolveRange(sel) {
+    var s = resolveTextPosition(sel.startPath, sel.startOffset);
+    var e = resolveTextPosition(sel.endPath, sel.endOffset);
+    if (!s || !e) return null;
+    var r = document.createRange();
+    try {
+      r.setStart(s.node, s.offset);
+      r.setEnd(e.node, e.offset);
+    } catch (err) { return null; }
+    if (r.collapsed) return null;
+    return r;
+  }
+
+  function rangeRects(r) {
+    var rects = [];
+    var crs = r.getClientRects();
+    for (var i = 0; i < crs.length; i++) {
+      if (crs[i].width > 0 && crs[i].height > 0) {
+        rects.push({
+          left: crs[i].left + window.scrollX, top: crs[i].top + window.scrollY,
+          width: crs[i].width, height: crs[i].height
+        });
+      }
+    }
+    return rects;
+  }
 
   window.addEventListener('message', function (ev) {
     var d = ev.data || {};
     if (!d || d.source !== 'roughcut') return;
     if (d.type === 'mode' && typeof d.on === 'boolean') {
       mode = d.on;
-      document.body.classList.toggle('roughcut-mode', mode);
+      if (!mode) { hidePickBtn(); hideSelBtn(); }
       return;
     }
     if (d.type === 'jump' && typeof d.path === 'string') {
@@ -104,6 +313,27 @@ export const OVERLAY_SCRIPT = `<script>
         rects.push({ path: p, rect: found ? docRect(found) : null });
       }
       send({ type: 'rects', rects: rects });
+    } else if (d.type === 'locateSelections' && Object.prototype.toString.call(d.items) === '[object Array]') {
+      var out = [];
+      for (var j = 0; j < d.items.length; j++) {
+        var it = d.items[j];
+        var res = { id: typeof it.id === 'string' ? it.id : '', ok: false, rects: [] };
+        if (res.id && typeof it.startPath === 'string' && typeof it.endPath === 'string') {
+          var rg = resolveRange(it);
+          if (rg) {
+            // The stored quote must match what the range actually contains;
+            // anything else means the file changed and we must not highlight.
+            var foundText = rg.toString().replace(/\\s+/g, ' ').trim().slice(0, 500);
+            if (foundText === it.text) {
+              res.ok = true;
+              res.rects = rangeRects(rg);
+              if (!res.rects.length) res.ok = false;
+            }
+          }
+        }
+        out.push(res);
+      }
+      send({ type: 'selectionRects', items: out });
     }
   });
 

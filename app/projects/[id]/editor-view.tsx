@@ -576,7 +576,7 @@ export default function EditorProjectView({ projectId }: { projectId: string }) 
             key={selected.id}
             fileUrl={`/api/versions/${selected.id}/file`}
             comments={versionComments}
-            modeOn={false}
+            captureEnabled={false}
             format={active.format}
             durationSec={selected.durationSec}
             emptyHint={<p className="empty">No comments on this version yet.</p>}

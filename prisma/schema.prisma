@@ -62,6 +62,7 @@ model Comment {
   anchorText      String?
   anchorX         Float?
   anchorY         Float?
+  anchorRange     Json?
   timeSec         Float?
   endTimeSec      Float?
   drawing         Json?

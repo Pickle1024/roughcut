@@ -6,6 +6,7 @@ import DeliverableViewer, {
   parseStoredDrawing,
   parseTimeInput,
   type PendingDrawing,
+  type PendingSelection,
   type PendingTime,
   type ViewerAnchor,
   type ViewerComment,
@@ -68,10 +69,12 @@ export default function ClientShareView({ token }: { token: string }) {
   const [comments, setComments] = useState<ClientComment[]>([]);
   const [name, setName] = useState("");
   const [body, setBody] = useState("");
+  const [generalBody, setGeneralBody] = useState("");
+  const [hintDismissed, setHintDismissed] = useState(true);
   const [pending, setPending] = useState<ViewerAnchor | null>(null);
   const [pendingTime, setPendingTime] = useState<PendingTime | null>(null);
+  const [pendingSelection, setPendingSelection] = useState<PendingSelection | null>(null);
   const [endTimeDraft, setEndTimeDraft] = useState("");
-  const [modeOn, setModeOn] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<EditState | null>(null);
@@ -101,6 +104,7 @@ export default function ClientShareView({ token }: { token: string }) {
     setClientToken(t);
     const savedName = localStorage.getItem("roughcut:name");
     if (savedName) setName(savedName);
+    setHintDismissed(localStorage.getItem("roughcut:hint-dismissed") === "1");
     fetch(`/api/share/${token}`, { cache: "no-store" })
       .then(async (res) => {
         if (res.status === 404) {
@@ -139,13 +143,13 @@ export default function ClientShareView({ token }: { token: string }) {
   useEffect(() => {
     setPending(null);
     setPendingTime(null);
+    setPendingSelection(null);
     setEndTimeDraft("");
     setEditing(null);
     setJumpRequest(null);
     setError("");
     setDraftDrawing([]);
     setDrawArmed(false);
-    if (isOld) setModeOn(false);
   }, [versionId, isOld]);
 
   const pendingDrawing: PendingDrawing | null = useMemo(() => {
@@ -185,14 +189,32 @@ export default function ClientShareView({ token }: { token: string }) {
     }
   }
 
-  function toggleMode() {
-    setModeOn((on) => !on);
+  function onPickRange(timeSec: number, endTimeSec: number) {
+    setEditing(null);
+    setDrawArmed(false);
+    setPendingTime({ timeSec, endTimeSec });
+    setEndTimeDraft(fmtTime(endTimeSec));
+    setBody("");
+    setError("");
   }
 
   function onPick(anchor: ViewerAnchor) {
     setEditing(null);
     setDrawArmed(false);
+    setPendingTime(null);
+    setPendingSelection(null);
     setPending(anchor);
+    setBody("");
+    setError("");
+  }
+
+  function onPickSelection(sel: PendingSelection) {
+    setEditing(null);
+    setDrawArmed(false);
+    setPending(null);
+    setPendingTime(null);
+    setEndTimeDraft("");
+    setPendingSelection(sel);
     setBody("");
     setError("");
   }
@@ -200,6 +222,8 @@ export default function ClientShareView({ token }: { token: string }) {
   function onPickTime(timeSec: number) {
     setEditing(null);
     setDrawArmed(false);
+    setPending(null);
+    setPendingSelection(null);
     setPendingTime({ timeSec, endTimeSec: null });
     setEndTimeDraft("");
     setBody("");
@@ -210,6 +234,7 @@ export default function ClientShareView({ token }: { token: string }) {
     const video = active?.format === "VIDEO";
     setPending(null);
     setPendingTime(null);
+    setPendingSelection(null);
     setEndTimeDraft("");
     setDraftDrawing([]);
     setError("");
@@ -271,6 +296,42 @@ export default function ClientShareView({ token }: { token: string }) {
     }
   }
 
+  async function submitSelection(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!pendingSelection || !versionId || !clientToken) return;
+    if (!name.trim() || !body.trim()) {
+      setError("Name and comment are both required.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch(`/api/share/${token}/versions/${versionId}/comments`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-roughcut-token": clientToken },
+        body: JSON.stringify({
+          authorName: name.trim(),
+          body: body.trim(),
+          anchor: { selection: { ...pendingSelection.range, text: pendingSelection.text } },
+        }),
+      });
+      if (res.status === 201) {
+        localStorage.setItem("roughcut:name", name.trim());
+        setPendingSelection(null);
+        setBody("");
+        await loadComments(clientToken, versionId);
+      } else if (res.status === 409) {
+        setError("This version is locked for new comments.");
+      } else {
+        setError("Could not save the comment. Try again.");
+      }
+    } catch {
+      setError("Could not save the comment. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function submitTime(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!pendingTime || !versionId || !clientToken) return;
@@ -311,6 +372,40 @@ export default function ClientShareView({ token }: { token: string }) {
         setBody("");
         setDraftDrawing([]);
         setDrawArmed(false);
+        await loadComments(clientToken, versionId);
+      } else if (res.status === 409) {
+        setError("This version is locked for new comments.");
+      } else {
+        setError("Could not save the comment. Try again.");
+      }
+    } catch {
+      setError("Could not save the comment. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitGeneral(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!versionId || !clientToken) return;
+    if (!name.trim() || !generalBody.trim()) {
+      setError("Name and comment are both required.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch(`/api/share/${token}/versions/${versionId}/comments`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-roughcut-token": clientToken },
+        body: JSON.stringify({
+          authorName: name.trim(),
+          body: generalBody.trim(),
+        }),
+      });
+      if (res.status === 201) {
+        localStorage.setItem("roughcut:name", name.trim());
+        setGeneralBody("");
         await loadComments(clientToken, versionId);
       } else if (res.status === 409) {
         setError("This version is locked for new comments.");
@@ -437,25 +532,15 @@ export default function ClientShareView({ token }: { token: string }) {
                 </option>
               ))}
             </select>
-            {isOld ? (
+            {isOld || selected.approvedAt ? (
               <span className="panel-bar-note">
-                This is an older version (v{selected.number}). Comments are closed.
+                {isOld
+                  ? `This is an older version (v${selected.number}). Comments are closed.`
+                  : "This version is approved. Comments are closed."}
               </span>
-            ) : (
-              <label className="mode panel-bar-action">
-                <span>Comment mode</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={modeOn}
-                  className="switch"
-                  onClick={toggleMode}
-                >
-                  <span className="knob" />
-                </button>
-              </label>
-            )}
+            ) : null}
           </div>
+
           {selected.note && <div className="note-line">{selected.note}</div>}
           <DeliverableViewer
             key={selected.id}
@@ -464,30 +549,87 @@ export default function ClientShareView({ token }: { token: string }) {
             pending={pending}
             pendingTime={pendingTime}
             pendingDrawing={pendingDrawing}
+            pendingSelection={pendingSelection}
             jumpRequest={jumpRequest}
-            modeOn={modeOn}
+            captureEnabled={!isOld && !selected.approvedAt}
             format={active.format}
             durationSec={selected.durationSec}
+            contentNotice={
+              isOld
+                ? `This is an older version (v${selected.number}). Comments are closed.`
+                : selected.approvedAt
+                  ? "This version is approved. Comments are closed."
+                  : null
+            }
             onPick={onPick}
             onPickTime={onPickTime}
+            onPickRange={onPickRange}
+            onPickSelection={onPickSelection}
             onDrawingCommit={onDrawingCommit}
             onDrawingDisarm={() => setDrawArmed(false)}
             onSeekWithDraft={onSeekWithDraft}
+            sidebarHint={
+              hintDismissed ? null : (
+                <div className="sidebar-hint">
+                  <span>
+                    {active.format === "VIDEO"
+                      ? "Pause the video to comment on a specific spot, or just write below."
+                      : "Select text to comment on a specific spot, or just write below."}
+                  </span>
+                  <button
+                    type="button"
+                    className="sidebar-hint-dismiss"
+                    aria-label="Dismiss"
+                    onClick={() => {
+                      setHintDismissed(true);
+                      localStorage.setItem("roughcut:hint-dismissed", "1");
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              )
+            }
+            sidebarFooter={
+              isOld || selected.approvedAt ? (
+                <div className="sidebar-footer">
+                  <p className="empty">Comments are closed on this version.</p>
+                </div>
+              ) : (
+                <form
+                  className="sidebar-footer"
+                  onSubmit={(e) => void submitGeneral(e)}
+                >
+                  <input
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Your name"
+                    maxLength={60}
+                  />
+                  <textarea
+                    value={generalBody}
+                    onChange={(e) => setGeneralBody(e.target.value)}
+                    placeholder="Write a comment about this version…"
+                    maxLength={2000}
+                    rows={2}
+                  />
+                  {error && <p className="err">{error}</p>}
+                  <div className="row">
+                    <button type="submit" className="primary btn-sm" disabled={busy || !generalBody.trim() || !name.trim()}>
+                      Post
+                    </button>
+                  </div>
+                </form>
+              )
+            }
             emptyHint={
               active.format === "VIDEO" ? (
-                isOld ? (
-                  <p className="empty">Comments on this version are closed.</p>
-                ) : (
-                  <p className="empty">
-                    Turn on comment mode, pause the video where you have feedback, then use the
-                    comment button. You can draw on the paused frame to point at things.
-                  </p>
-                )
-              ) : isOld ? (
-                <p className="empty">Comments on this version are closed.</p>
+                <p className="empty">
+                  No comments yet. Pause the video to point at a moment, or write a comment below.
+                </p>
               ) : (
                 <p className="empty">
-                  Turn on comment mode, then click any heading, sentence or image to leave the first comment.
+                  No comments yet. Select text to comment on a specific spot, or write a comment below.
                 </p>
               )
             }
@@ -629,6 +771,35 @@ export default function ClientShareView({ token }: { token: string }) {
           </div>
         </form>
       )}
+      {pendingSelection && !isOld && (
+        <form className="comment-box" onSubmit={submitSelection}>
+          <p className="on">
+            Comment on: &ldquo;{pendingSelection.text.length > 80 ? `${pendingSelection.text.slice(0, 80)}…` : pendingSelection.text}&rdquo;
+          </p>
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Your name"
+            maxLength={60}
+          />
+          <textarea
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+            placeholder="Write your feedback…"
+            maxLength={2000}
+            autoFocus
+          />
+          {error && <p className="err">{error}</p>}
+          <div className="row">
+            <button type="button" className="ghost" onClick={() => setPendingSelection(null)}>
+              Cancel
+            </button>
+            <button type="submit" className="primary" disabled={busy}>
+              Post
+            </button>
+          </div>
+        </form>
+      )}
       {pendingTime && !isOld && (
         <form className="comment-box" onSubmit={submitTime}>
           <p className="on">
@@ -689,7 +860,7 @@ export default function ClientShareView({ token }: { token: string }) {
               Clear
             </button>
           </div>
-          {pendingTime.endTimeSec === null && (
+          {pendingTime && (
             <label className="end-time-row">
               <span>Range end (optional)</span>
               <input

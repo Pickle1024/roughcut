@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { Drawing, DrawingBrush, DrawingPoint, DrawingStroke } from "@/lib/comments";
+import type { AnchorRange, Drawing, DrawingBrush, DrawingPoint, DrawingStroke } from "@/lib/comments";
 
 export type ViewerAnchor = {
   path: string;
@@ -10,6 +10,8 @@ export type ViewerAnchor = {
   yPct: number;
   rect: { left: number; top: number; width: number; height: number };
 };
+
+export type PendingSelection = { range: AnchorRange; text: string };
 
 export type ViewerComment = {
   id: string;
@@ -22,6 +24,7 @@ export type ViewerComment = {
     yPct: number;
     timeSec?: number | null;
     endTimeSec?: number | null;
+    range?: AnchorRange | null;
   };
   drawing?: unknown;
   resolved?: boolean;
@@ -64,6 +67,7 @@ export type PendingDrawing = {
 
 const MIN_POINT_DIST = 0.5;
 const SEEK_SLACK_SEC = 0.25;
+const TIMELINE_DRAG_MIN_SEC = 0.5;
 
 type Props<TComment extends ViewerComment> = {
   fileUrl: string;
@@ -71,18 +75,29 @@ type Props<TComment extends ViewerComment> = {
   pending?: ViewerAnchor | null;
   pendingTime?: PendingTime | null;
   pendingDrawing?: PendingDrawing | null;
+  pendingSelection?: PendingSelection | null;
   jumpRequest?: { timeSec: number; nonce: number } | null;
-  modeOn: boolean;
+  captureEnabled: boolean;
   format: "TEXT" | "HTML" | "VIDEO";
   durationSec?: number | null;
   emptyHint: ReactNode;
+  sidebarHint?: ReactNode;
+  sidebarFooter?: ReactNode;
+  contentNotice?: ReactNode;
   cardActions?: (comment: TComment) => ReactNode;
   onPick?: (anchor: ViewerAnchor) => void;
   onPickTime?: (timeSec: number) => void;
+  onPickRange?: (timeSec: number, endTimeSec: number) => void;
+  onPickSelection?: (sel: PendingSelection) => void;
   onDrawingCommit?: (stroke: DrawingStroke) => void;
   onDrawingDisarm?: () => void;
   onSeekWithDraft?: (timeSec: number) => void;
 };
+
+export function isGeneralComment(c: ViewerComment): boolean {
+  const noTime = c.anchor.timeSec === null || c.anchor.timeSec === undefined;
+  return noTime && !c.anchor.path && !c.anchor.range;
+}
 
 export default function DeliverableViewer<TComment extends ViewerComment>({
   fileUrl,
@@ -90,14 +105,20 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
   pending,
   pendingTime,
   pendingDrawing,
+  pendingSelection,
   jumpRequest,
-  modeOn,
+  captureEnabled,
   format,
   durationSec,
   emptyHint,
+  sidebarHint,
+  sidebarFooter,
+  contentNotice,
   cardActions,
   onPick,
   onPickTime,
+  onPickRange,
+  onPickSelection,
   onDrawingCommit,
   onDrawingDisarm,
   onSeekWithDraft,
@@ -106,9 +127,11 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const timelineRef = useRef<HTMLDivElement | null>(null);
   const commentsRef = useRef(comments);
-  const modeRef = useRef(modeOn);
+  const captureRef = useRef(captureEnabled);
   const [rects, setRects] = useState<Record<string, Rect>>({});
+  const [selRects, setSelRects] = useState<Record<string, { ok: boolean; rects: Rect[] }>>({});
   const [iframeHeight, setIframeHeight] = useState(2000);
   const [videoDuration, setVideoDuration] = useState(0);
   const [videoPaused, setVideoPaused] = useState(true);
@@ -118,18 +141,25 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
   const [inProgress, setInProgress] = useState<DrawingStroke | null>(null);
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  const [tlDrag, setTlDrag] = useState<{ startSec: number; endSec: number } | null>(null);
 
   const draftRef = useRef(pendingDrawing);
   const pendingTimeRef = useRef(pendingTime);
+  const pendingSelectionRef = useRef(pendingSelection);
   const inProgressRef = useRef(inProgress);
   const seekCbRef = useRef(onSeekWithDraft);
   const disarmCbRef = useRef(onDrawingDisarm);
+  const selRectsRef = useRef(selRects);
+  const formatRef = useRef(format);
   useEffect(() => {
     draftRef.current = pendingDrawing;
   }, [pendingDrawing]);
   useEffect(() => {
     pendingTimeRef.current = pendingTime;
   }, [pendingTime]);
+  useEffect(() => {
+    pendingSelectionRef.current = pendingSelection;
+  }, [pendingSelection]);
   useEffect(() => {
     inProgressRef.current = inProgress;
   }, [inProgress]);
@@ -139,29 +169,55 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
   useEffect(() => {
     disarmCbRef.current = onDrawingDisarm;
   }, [onDrawingDisarm]);
+  useEffect(() => {
+    selRectsRef.current = selRects;
+  }, [selRects]);
+  useEffect(() => {
+    formatRef.current = format;
+  }, [format]);
 
   useEffect(() => {
     commentsRef.current = comments;
   }, [comments]);
   useEffect(() => {
-    modeRef.current = modeOn;
-  }, [modeOn]);
+    captureRef.current = captureEnabled;
+  }, [captureEnabled]);
   useEffect(() => {
     setRects({});
+    setSelRects({});
     setIframeHeight(2000);
     setVideoDuration(0);
     setVideoPaused(true);
     setVideoTime(0);
   }, [fileUrl]);
 
-  useEffect(() => {
-    function locate() {
-      const paths = [...new Set(commentsRef.current.map((c) => c.anchor.path))];
-      iframeRef.current?.contentWindow?.postMessage(
-        { source: "roughcut", type: "locate", paths },
-        "*"
-      );
+  function sendLocate() {
+    const paths = [...new Set(commentsRef.current.map((c) => c.anchor.path))];
+    iframeRef.current?.contentWindow?.postMessage(
+      { source: "roughcut", type: "locate", paths },
+      "*"
+    );
+  }
+
+  // Ask the iframe to resolve every stored selection (plus the pending one) and
+  // verify each against its stored quote. Only verified ranges get rects back.
+  function sendLocateSelections() {
+    if (formatRef.current === "VIDEO") return;
+    const items: Record<string, unknown>[] = [];
+    for (const c of commentsRef.current) {
+      if (c.anchor.range) {
+        items.push({ id: c.id, ...c.anchor.range, text: c.anchor.text });
+      }
     }
+    const ps = pendingSelectionRef.current;
+    if (ps) items.push({ id: "pending", ...ps.range, text: ps.text });
+    iframeRef.current?.contentWindow?.postMessage(
+      { source: "roughcut", type: "locateSelections", items },
+      "*"
+    );
+  }
+
+  useEffect(() => {
     function onMsg(e: MessageEvent) {
       const d = e.data as {
         source?: string;
@@ -169,26 +225,39 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
         payload?: unknown;
         height?: unknown;
         rects?: unknown;
+        items?: unknown;
       } | null;
       if (!d || d.source !== "roughcut") return;
       if (d.type === "pick") {
-        if (!modeRef.current) return;
+        if (!captureRef.current) return;
         const anchor = parseAnchor(d.payload);
         if (anchor) onPick?.(anchor);
+      } else if (d.type === "pickSelection") {
+        if (!captureRef.current) return;
+        const sel = parseSelectionPayload(d.payload);
+        if (sel) onPickSelection?.(sel);
       } else if (d.type === "height" && typeof d.height === "number" && Number.isFinite(d.height)) {
         setIframeHeight(Math.min(Math.max(Math.ceil(d.height), 400), 200000));
       } else if (d.type === "ready") {
         iframeRef.current?.contentWindow?.postMessage(
-          { source: "roughcut", type: "mode", on: modeRef.current },
+          { source: "roughcut", type: "mode", on: captureRef.current },
           "*"
         );
-        locate();
+        sendLocate();
+        sendLocateSelections();
       } else if (d.type === "rects" && Array.isArray(d.rects)) {
         const next: Record<string, Rect> = {};
         for (const entry of d.rects as { path: unknown; rect: Rect | null }[]) {
           if (typeof entry.path === "string" && entry.rect) next[entry.path] = entry.rect;
         }
         setRects(next);
+      } else if (d.type === "selectionRects" && Array.isArray(d.items)) {
+        const next = { ...selRectsRef.current };
+        for (const it of d.items as { id?: unknown; ok?: unknown; rects?: unknown }[]) {
+          if (typeof it.id !== "string" || !it.id) continue;
+          next[it.id] = { ok: it.ok === true, rects: parseRectList(it.rects) };
+        }
+        setSelRects(next);
       }
     }
     window.addEventListener("message", onMsg);
@@ -199,19 +268,42 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
   useEffect(() => {
     if (format === "VIDEO") return;
     iframeRef.current?.contentWindow?.postMessage(
-      { source: "roughcut", type: "mode", on: modeOn },
+      { source: "roughcut", type: "mode", on: captureEnabled },
       "*"
     );
-  }, [modeOn, format]);
+  }, [captureEnabled, format]);
 
   useEffect(() => {
     if (format === "VIDEO") return;
-    const paths = [...new Set(comments.map((c) => c.anchor.path))];
-    iframeRef.current?.contentWindow?.postMessage(
-      { source: "roughcut", type: "locate", paths },
-      "*"
-    );
+    sendLocate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [comments, format]);
+
+  useEffect(() => {
+    if (format === "VIDEO") return;
+    sendLocateSelections();
+    if (!pendingSelection) {
+      setSelRects((prev) => {
+        if (!prev.pending) return prev;
+        const next = { ...prev };
+        delete next.pending;
+        return next;
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [comments, pendingSelection, format]);
+
+  // The iframe reflows when the window resizes; re-measure pins and highlights.
+  useEffect(() => {
+    if (format === "VIDEO") return;
+    function onResize() {
+      sendLocate();
+      sendLocateSelections();
+    }
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [format]);
 
   function updateContentRect() {
     const video = videoRef.current;
@@ -320,6 +412,15 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
       setActiveCommentId(comment.id);
       return;
     }
+    if (comment.anchor.range) {
+      const sr = selRects[comment.id];
+      if (sr?.ok && sr.rects.length > 0 && viewerRef.current) {
+        const first = sr.rects[0];
+        const target = first.top + first.height / 2 - viewerRef.current.clientHeight / 2;
+        viewerRef.current.scrollTo({ top: Math.max(target, 0), behavior: "smooth" });
+      }
+      return;
+    }
     const rect = rects[comment.anchor.path];
     if (rect && viewerRef.current) {
       const target = rect.top + (comment.anchor.yPct / 100) * rect.height - viewerRef.current.clientHeight / 2;
@@ -338,6 +439,42 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
       left: rect.left + (xPct / 100) * rect.width,
       top: rect.top + (yPct / 100) * rect.height,
     };
+  }
+
+  function timelineSecFromEvent(e: React.PointerEvent<HTMLDivElement>): number | null {
+    const el = timelineRef.current;
+    if (!el || dur <= 0) return null;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return null;
+    const pct = (e.clientX - rect.left) / rect.width;
+    return Math.min(Math.max(pct, 0), 1) * dur;
+  }
+
+  function onTimelinePointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    if (!captureRef.current) return;
+    if (e.target && (e.target as HTMLElement).closest?.(".tl-pin")) return;
+    const t = timelineSecFromEvent(e);
+    if (t === null) return;
+    e.preventDefault();
+    timelineRef.current?.setPointerCapture(e.pointerId);
+    setTlDrag({ startSec: t, endSec: t });
+  }
+
+  function onTimelinePointerMove(e: React.PointerEvent<HTMLDivElement>) {
+    setTlDrag((d) => {
+      if (!d) return d;
+      const t = timelineSecFromEvent(e);
+      return t === null ? d : { ...d, endSec: t };
+    });
+  }
+
+  function onTimelinePointerUp() {
+    const drag = tlDrag;
+    if (!drag) return;
+    setTlDrag(null);
+    const a = Math.min(drag.startSec, drag.endSec);
+    const b = Math.max(drag.startSec, drag.endSec);
+    if (b - a >= TIMELINE_DRAG_MIN_SEC) onPickRange?.(a, b);
   }
 
   function quoteLabel(comment: TComment): string | null {
@@ -387,37 +524,48 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
   const sidebar = (
     <aside className="sidebar">
       <h2>Comments</h2>
+      {sidebarHint}
       <div className="comment-list">
         {comments.length === 0 && emptyHint}
         {comments.map((c) => {
           const label = quoteLabel(c);
+          const general = isGeneralComment(c);
           return (
             <div
               key={c.id}
               role="button"
               tabIndex={0}
-              className={c.resolved ? "comment-card resolved" : "comment-card"}
-              onClick={() => jumpTo(c)}
+              className={
+                (c.resolved ? "comment-card resolved" : "comment-card") + (general ? " general" : "")
+              }
+              onClick={() => {
+                if (!general) jumpTo(c);
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
-                  jumpTo(c);
+                  if (!general) jumpTo(c);
                 }
               }}
             >
               <div className="meta">
                 {c.authorName}
+                {general && <span className="general-badge">General</span>}
                 {c.drawing ? <span className="resolved-badge">drawing</span> : null}
                 {c.resolved && <span className="resolved-badge">resolved</span>}
               </div>
               {label && <div className="quote time">{label}</div>}
               {!label && c.anchor.text && <div className="quote">&ldquo;{c.anchor.text}&rdquo;</div>}
+              {c.anchor.range && selRects[c.id] && !selRects[c.id].ok && (
+                <div className="quote missing">Couldn&rsquo;t find this passage on the page</div>
+              )}
               <div className="body">{c.body}</div>
               {cardActions?.(c)}
             </div>
           );
         })}
       </div>
+      {sidebarFooter}
     </aside>
   );
 
@@ -499,6 +647,7 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
     return (
       <div className="main">
         <div className="viewer">
+          {contentNotice && <div className="warn-banner">{contentNotice}</div>}
           <div className="video-wrap">
             <video
               ref={videoRef}
@@ -546,7 +695,24 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
               </svg>
             )}
             {dur > 0 && (
-              <div className="timeline" aria-label="Comment timeline">
+              <div
+                ref={timelineRef}
+                className="timeline"
+                aria-label="Comment timeline"
+                onPointerDown={onTimelinePointerDown}
+                onPointerMove={onTimelinePointerMove}
+                onPointerUp={onTimelinePointerUp}
+                onPointerCancel={() => setTlDrag(null)}
+              >
+                {tlDrag && (
+                  <span
+                    className="tl-drag"
+                    style={{
+                      left: timePct(Math.min(tlDrag.startSec, tlDrag.endSec)),
+                      width: `${(Math.abs(tlDrag.endSec - tlDrag.startSec) / dur) * 100}%`,
+                    }}
+                  />
+                )}
                 {comments.map((c) => timelinePin(c))}
                 {pendingTime && pendingTime.endTimeSec === null && (
                   <button
@@ -571,7 +737,7 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
                 )}
               </div>
             )}
-            {modeOn && videoPaused && dur > 0 && !pendingTime && !draftAway && (
+            {captureEnabled && videoPaused && dur > 0 && !pendingTime && !draftAway && (
               <button
                 type="button"
                 className="primary tl-capture"
@@ -605,6 +771,7 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
   return (
     <div className="main">
       <div className="viewer" ref={viewerRef}>
+        {contentNotice && <div className="warn-banner">{contentNotice}</div>}
         <div className="viewer-inner" style={{ height: iframeHeight }}>
           <iframe
             ref={iframeRef}
@@ -615,6 +782,22 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
           />
           <div className="pins">
             {comments.map((c) => {
+              const sr = c.anchor.range ? selRects[c.id] : null;
+              if (sr?.ok && sr.rects.length > 0) {
+                const first = sr.rects[0];
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className={c.resolved ? "pin resolved" : "pin"}
+                    style={{ left: first.left, top: first.top + first.height / 2 }}
+                    title={`${c.authorName}: ${c.body}`}
+                    aria-label={`Jump to comment by ${c.authorName}`}
+                    onClick={() => jumpTo(c)}
+                  />
+                );
+              }
+              if (c.anchor.range) return null;
               const pos = pinPos(c.anchor.path, c.anchor.xPct, c.anchor.yPct);
               if (!pos) return null;
               return (
@@ -641,6 +824,40 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
                 aria-label="New comment location"
               />
             )}
+            {pendingSelection && selRects.pending?.ok && selRects.pending.rects.length > 0 && (
+              <button
+                type="button"
+                className="pin pending"
+                style={{
+                  left: selRects.pending.rects[0].left,
+                  top: selRects.pending.rects[0].top + selRects.pending.rects[0].height / 2,
+                }}
+                title="New comment"
+                aria-label="New comment location"
+              />
+            )}
+          </div>
+          <div className="sel-highlights" aria-hidden="true">
+            {comments.map((c) => {
+              const sr = c.anchor.range ? selRects[c.id] : null;
+              if (!sr?.ok) return null;
+              return sr.rects.map((r, i) => (
+                <span
+                  key={`${c.id}:${i}`}
+                  className={c.resolved ? "sel-hl resolved" : "sel-hl"}
+                  style={{ left: r.left, top: r.top, width: r.width, height: r.height }}
+                />
+              ));
+            })}
+            {pendingSelection &&
+              selRects.pending?.ok &&
+              selRects.pending.rects.map((r, i) => (
+                <span
+                  key={`pending:${i}`}
+                  className="sel-hl pending"
+                  style={{ left: r.left, top: r.top, width: r.width, height: r.height }}
+                />
+              ))}
           </div>
         </div>
       </div>
@@ -649,8 +866,38 @@ export default function DeliverableViewer<TComment extends ViewerComment>({
   );
 }
 
-function parseAnchor(raw: unknown): ViewerAnchor | null {
+// The overlay script is ours, but the message channel is untrusted: guard the shape.
+function parseSelectionPayload(raw: unknown): PendingSelection | null {
   if (typeof raw !== "object" || raw === null) return null;
+  const s = raw as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  const int = (v: unknown) =>
+    typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 1_000_000 ? v : null;
+  const startPath = str(s.startPath).slice(0, 500);
+  const endPath = str(s.endPath).slice(0, 500);
+  const startOffset = int(s.startOffset);
+  const endOffset = int(s.endOffset);
+  const text = str(s.text).slice(0, 500);
+  if (!startPath || !endPath || startOffset === null || endOffset === null || !text) return null;
+  return { range: { startPath, startOffset, endPath, endOffset }, text };
+}
+
+function parseRectList(raw: unknown): Rect[] {
+  if (!Array.isArray(raw)) return [];
+  const out: Rect[] = [];
+  for (const r of raw as Record<string, unknown>[]) {
+    const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+    const left = num(r?.left);
+    const top = num(r?.top);
+    const width = num(r?.width);
+    const height = num(r?.height);
+    if (left === null || top === null || width === null || height === null) continue;
+    out.push({ left, top, width, height });
+  }
+  return out;
+}
+
+function parseAnchor(raw: unknown): ViewerAnchor | null {  if (typeof raw !== "object" || raw === null) return null;
   const a = raw as Record<string, unknown>;
   const path = typeof a.path === "string" ? a.path.trim().slice(0, 500) : "";
   const text = typeof a.text === "string" ? a.text.slice(0, 200) : "";

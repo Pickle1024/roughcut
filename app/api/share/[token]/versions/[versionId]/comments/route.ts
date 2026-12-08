@@ -3,11 +3,13 @@ import { apiLog } from "@/lib/log";
 import {
   parseAnchor,
   parseDrawing,
+  parseSelection,
   parseVideoAnchor,
   toClientComment,
   validateAuthorName,
   validateBody,
   validateVideoAnchor,
+  type AnchorRange,
 } from "@/lib/comments";
 import { clientTokenFromRequest, hashClientToken } from "@/lib/token";
 import type { Drawing } from "@/lib/comments";
@@ -86,6 +88,7 @@ export async function POST(request: Request, { params }: RouteProps): Promise<Re
     anchorText?: string;
     anchorX?: number;
     anchorY?: number;
+    anchorRange?: AnchorRange;
     timeSec?: number;
     endTimeSec?: number | null;
     drawing?: Drawing;
@@ -95,30 +98,56 @@ export async function POST(request: Request, { params }: RouteProps): Promise<Re
       apiLog("/api/share/:token/versions/:id/comments", "POST", 400, "drawing on non-video comment");
       return Response.json({ status: "drawing_not_supported" }, { status: 400 });
     }
-    const parsed = parseAnchor(body.anchor);
-    if (!parsed) {
-      apiLog("/api/share/:token/versions/:id/comments", "POST", 400, "anchor does not match format");
-      return Response.json({ status: "invalid_anchor" }, { status: 400 });
+    if (body.anchor === undefined || body.anchor === null) {
+      // General comment on the whole version: no anchor fields at all.
+      anchorData = {};
+    } else if (
+      typeof body.anchor === "object" &&
+      body.anchor !== null &&
+      (body.anchor as Record<string, unknown>).selection !== undefined
+    ) {
+      // Comment on a selected passage: exact range, quote kept for verification.
+      const parsed = parseSelection((body.anchor as Record<string, unknown>).selection);
+      if (!parsed) {
+        apiLog("/api/share/:token/versions/:id/comments", "POST", 400, "invalid selection anchor");
+        return Response.json({ status: "invalid_anchor" }, { status: 400 });
+      }
+      anchorData = { anchorText: parsed.text, anchorRange: parsed.range };
+    } else {
+      const parsed = parseAnchor(body.anchor);
+      if (!parsed) {
+        apiLog("/api/share/:token/versions/:id/comments", "POST", 400, "anchor does not match format");
+        return Response.json({ status: "invalid_anchor" }, { status: 400 });
+      }
+      anchorData = {
+        anchorPath: parsed.path,
+        anchorText: parsed.text,
+        anchorX: parsed.xPct,
+        anchorY: parsed.yPct,
+      };
     }
-    anchorData = {
-      anchorPath: parsed.path,
-      anchorText: parsed.text,
-      anchorX: parsed.xPct,
-      anchorY: parsed.yPct,
-    };
   } else {
-    const parsed = parseVideoAnchor(body.anchor);
-    if (!parsed || !validateVideoAnchor(parsed, version.durationSec)) {
-      apiLog("/api/share/:token/versions/:id/comments", "POST", 400, "anchor does not match format");
-      return Response.json({ status: "invalid_anchor" }, { status: 400 });
-    }
     const drawing = parseDrawing(body.drawing);
     if (!drawing.ok) {
       apiLog("/api/share/:token/versions/:id/comments", "POST", 400, "invalid drawing");
       return Response.json({ status: "invalid_drawing" }, { status: 400 });
     }
-    anchorData = { timeSec: parsed.timeSec, endTimeSec: parsed.endTimeSec };
-    if (drawing.drawing) anchorData.drawing = drawing.drawing;
+    if (body.anchor === undefined || body.anchor === null) {
+      if (drawing.drawing) {
+        apiLog("/api/share/:token/versions/:id/comments", "POST", 400, "drawing without a time anchor");
+        return Response.json({ status: "drawing_needs_anchor" }, { status: 400 });
+      }
+      // General comment on the whole version: no time fields at all.
+      anchorData = {};
+    } else {
+      const parsed = parseVideoAnchor(body.anchor);
+      if (!parsed || !validateVideoAnchor(parsed, version.durationSec)) {
+        apiLog("/api/share/:token/versions/:id/comments", "POST", 400, "anchor does not match format");
+        return Response.json({ status: "invalid_anchor" }, { status: 400 });
+      }
+      anchorData = { timeSec: parsed.timeSec, endTimeSec: parsed.endTimeSec };
+      if (drawing.drawing) anchorData.drawing = drawing.drawing;
+    }
   }
 
   const archived = await prisma.version.count({
