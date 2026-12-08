@@ -80,8 +80,9 @@ export function newShareToken(): string {
   return randomBytes(32).toString("base64url");
 }
 
-export function shareUrl(origin: string, token: string): string {
-  return `${origin}/s/${token}`;
+export function shareUrl(token: string): string | undefined {
+  const base = process.env.APP_URL?.trim().replace(/\/+$/, "");
+  return base ? `${base}/s/${token}` : undefined;
 }
 
 export function validateName(name: unknown): string | null {

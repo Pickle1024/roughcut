@@ -46,7 +46,7 @@ Docker Compose contains the Next.js app, PostgreSQL, and the files volume. The t
 
 ## API (v1)
 
-Editor routes authenticate with a session cookie (single password); client routes carry the share token in the path, so the link alone grants access. A revoked or wrong token always returns 404, so a reset link is indistinguishable from one that never existed. No response ever includes `authorTokenHash` — the browser keeps its raw token locally and the server compares hashes only.
+Editor routes authenticate with a session cookie; client routes carry the share token in the path, so the link alone grants access. A revoked or wrong token always returns 404, so a reset link is indistinguishable from one that never existed. No response ever includes `authorTokenHash` — the browser keeps its raw token locally and the server compares hashes only. Sessions are database rows: a login generates a random token (the cookie carries it; only its SHA-256 is stored, in `Session`, with a 7-day expiry), every editor request looks the cookie's hash up in that table, and logout deletes the row — so a cookie is a revocable per-login credential, not a value derived from the password. The API builds share URLs from the `APP_URL` environment variable; when it is unset the responses omit `shareUrl` and the workspace UI assembles the link itself from `window.location.origin` (it never reads the field).
 
 **Editor (session cookie)**
 
@@ -140,6 +140,11 @@ erDiagram
     PROJECT ||--o{ DELIVERABLE : contains
     DELIVERABLE ||--o{ VERSION : contains
     VERSION ||--o{ COMMENT : receives
+    SESSION {
+        string tokenHash PK "sha-256 of the cookie token"
+        datetime expiresAt "7 days after login"
+        datetime createdAt
+    }
 
     PROJECT {
         string   id PK
@@ -188,6 +193,8 @@ erDiagram
 ```
 
 Deliverables are created by the editor with a name unique per project (database unique constraint on `(projectId, name)`) and a format fixed at creation; tab order is the `position` column, normalized to 0..n-1 by the API after every create, delete and move. A comment's anchor must match its parent version's deliverable format (element fields, selection range, or time fields for video) or be absent entirely for a general comment on the whole version, and is validated in the API — shapes and bounds only, no ordering comparison between the range's start and end paths (the iframe resolves both positions and treats collapsed or unresolvable ranges as "not found"). Selection anchors store the exact range plus the quote (whitespace-collapsed, ≤500 chars) in `anchorText`; because version files are immutable, the viewer rebuilds the highlight deterministically from the offsets and verifies the rebuilt text against the stored quote — on mismatch it refuses to draw a misplaced highlight and says so on the comment card. Approving a version (client action, on the latest version only, with the client's name recorded in `approvedByName`) sets `approvedAt`, which locks new comments; approving again is a no-op. The editor can reopen only the latest approved version, clearing both fields; older (archived) versions stay read-only regardless. Both sides show a stage strip computed purely from each deliverable's latest version: approved / awaiting / no files yet, with per-deliverable unresolved counts on the editor side only. Deleting a deliverable cascades to its versions and comments in the database first, then removes the recorded files from the volume; deleting a project cascades everything and then removes the project's directory.
+
+`Session` is infrastructure, not a domain entity: one row per editor login, keyed by the SHA-256 of the cookie token (the raw token is never stored), expired rows pruned on the next login. Rotating `EDITOR_PASSWORD` does not invalidate existing sessions — delete the table's rows to force re-login everywhere.
 
 ## Failure cases
 

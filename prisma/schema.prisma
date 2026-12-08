@@ -72,3 +72,9 @@ model Comment {
 
   @@index([versionId, resolvedAt])
 }
+
+model Session {
+  tokenHash String   @id
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+}

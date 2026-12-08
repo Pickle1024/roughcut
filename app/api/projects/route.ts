@@ -4,7 +4,7 @@ import { verifyEditor } from "@/lib/auth";
 import { PROJECT_INCLUDE, newShareToken, shareUrl, shapeProject, validateName } from "@/lib/projects";
 
 export async function GET(request: Request): Promise<Response> {
-  if (!verifyEditor(request)) {
+  if (!(await verifyEditor(request))) {
     apiLog("/api/projects", "GET", 401);
     return Response.json({ status: "unauthorized" }, { status: 401 });
   }
@@ -17,7 +17,7 @@ export async function GET(request: Request): Promise<Response> {
 }
 
 export async function POST(request: Request): Promise<Response> {
-  if (!verifyEditor(request)) {
+  if (!(await verifyEditor(request))) {
     apiLog("/api/projects", "POST", 401);
     return Response.json({ status: "unauthorized" }, { status: 401 });
   }
@@ -40,7 +40,7 @@ export async function POST(request: Request): Promise<Response> {
   });
   apiLog("/api/projects", "POST", 201, "created");
   return Response.json(
-    { ...shapeProject(created), shareUrl: shareUrl(new URL(request.url).origin, token) },
+    { ...shapeProject(created), shareUrl: shareUrl(token) },
     { status: 201 }
   );
 }

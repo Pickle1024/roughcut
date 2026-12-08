@@ -21,6 +21,7 @@ services:
       EDITOR_PASSWORD: ${EDITOR_PASSWORD:?Set EDITOR_PASSWORD in .env}
       DATABASE_URL: postgresql://${POSTGRES_USER:-roughcut}:${POSTGRES_PASSWORD:-roughcut}@db:5432/${POSTGRES_DB:-roughcut}
       FILES_DIR: ${FILES_DIR:-/data/files}
+      APP_URL: ${APP_URL:-}
     ports:
       - "3000:3000"
     volumes:

@@ -26,7 +26,7 @@ type RouteProps = {
 
 export async function POST(request: Request, { params }: RouteProps): Promise<Response> {
   const { id, deliverableId } = await params;
-  if (!verifyEditor(request)) {
+  if (!(await verifyEditor(request))) {
     apiLog("/api/projects/:id/deliverables/:id/versions", "POST", 401);
     return Response.json({ status: "unauthorized" }, { status: 401 });
   }

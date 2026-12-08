@@ -2,6 +2,13 @@
 
 One entry per step, written after browser testing. Facts only.
 
+## Database-backed sessions and APP_URL share links (2026-12-08)
+
+- Login used to set a cookie whose value was sha-256("roughcut-session-v1:" + EDITOR_PASSWORD) — a value derivable from the password forever, which logout could not revoke (it only cleared the browser's copy). Now each login inserts a `Session` row (random 32-byte token in the cookie, only its SHA-256 stored, 7-day expiry, expired rows pruned on the next login), `verifyEditor` looks the cookie's hash up in that table (it is async now; all call sites awaited), and logout deletes the row. Existing fixed-value cookies stop verifying at deploy — everyone logs in again once, nothing to migrate. Rotating `EDITOR_PASSWORD` no longer invalidates existing sessions; delete the table's rows to force re-login everywhere.
+- `POST /api/projects` and the share-token route built `shareUrl` from the request origin, which behind the port map is the container hostname (`http://<container>:3000/s/…`) — and the workspace UI never read the field anyway, since it assembles the link from `window.location.origin`. Both routes now build it from `APP_URL` (trailing slash trimmed) and omit the field when it is unset; `APP_URL` is passed through in docker-compose.yml (`${APP_URL:-}`), documented in .env.example (`APP_URL=http://localhost:3000`), and set to the test stack's base in docker-compose.test.yml.
+- docs/SYSTEM_DESIGN.md: the ER diagram gained the standalone `Session` entity, and the API section describes both changes (database-backed revocable sessions; `shareUrl` from `APP_URL`, or omitted).
+- Tests: the API matrix gained five checks — shareUrl equals `APP_URL/s/<token>`, two logins issue different cookies, a fresh session authenticates, a logged-out cookie is rejected (401), and a psql-backdated expired cookie is rejected. Full battery on the isolated stack: 44 / 26 / 50 matrix, 34 / 27 / 12 / 38 / 4 browser — all green; `tsc` clean; the workspace stack was rebuilt.
+
 ## Step 5 — version approval, reopen and the stage strip (2026-12-08)
 
 Done:

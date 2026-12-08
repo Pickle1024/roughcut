@@ -8,7 +8,7 @@ type RouteProps = {
 
 export async function GET(request: Request, { params }: RouteProps): Promise<Response> {
   const { id } = await params;
-  if (!verifyEditor(request)) {
+  if (!(await verifyEditor(request))) {
     apiLog("/api/versions/:id/file", "GET", 401);
     return new Response("unauthorized", { status: 401 });
   }

@@ -10,7 +10,7 @@ type ProjectIdRouteProps = {
 
 export async function GET(request: Request, { params }: ProjectIdRouteProps): Promise<Response> {
   const { id } = await params;
-  if (!verifyEditor(request)) {
+  if (!(await verifyEditor(request))) {
     apiLog("/api/projects/:id", "GET", 401);
     return Response.json({ status: "unauthorized" }, { status: 401 });
   }
@@ -25,7 +25,7 @@ export async function GET(request: Request, { params }: ProjectIdRouteProps): Pr
 
 export async function PATCH(request: Request, { params }: ProjectIdRouteProps): Promise<Response> {
   const { id } = await params;
-  if (!verifyEditor(request)) {
+  if (!(await verifyEditor(request))) {
     apiLog("/api/projects/:id", "PATCH", 401);
     return Response.json({ status: "unauthorized" }, { status: 401 });
   }
@@ -54,7 +54,7 @@ export async function PATCH(request: Request, { params }: ProjectIdRouteProps): 
 
 export async function DELETE(request: Request, { params }: ProjectIdRouteProps): Promise<Response> {
   const { id } = await params;
-  if (!verifyEditor(request)) {
+  if (!(await verifyEditor(request))) {
     apiLog("/api/projects/:id", "DELETE", 401);
     return Response.json({ status: "unauthorized" }, { status: 401 });
   }

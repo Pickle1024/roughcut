@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { apiLog } from "@/lib/log";
-import { sessionCookieHeader } from "@/lib/auth";
+import { createSession, sessionCookieHeader } from "@/lib/auth";
 
 export async function POST(request: Request): Promise<Response> {
   let raw: unknown;
@@ -23,5 +23,6 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json({ status: "wrong_password" }, { status: 401 });
   }
   apiLog("/api/auth/login", "POST", 204);
-  return new Response(null, { status: 204, headers: { "Set-Cookie": sessionCookieHeader() } });
+  const token = await createSession();
+  return new Response(null, { status: 204, headers: { "Set-Cookie": sessionCookieHeader(token) } });
 }

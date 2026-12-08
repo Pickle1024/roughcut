@@ -9,7 +9,7 @@ type ProjectIdRouteProps = {
 
 export async function POST(request: Request, { params }: ProjectIdRouteProps): Promise<Response> {
   const { id } = await params;
-  if (!verifyEditor(request)) {
+  if (!(await verifyEditor(request))) {
     apiLog("/api/projects/:id/share-token", "POST", 401);
     return Response.json({ status: "unauthorized" }, { status: 401 });
   }
@@ -24,6 +24,6 @@ export async function POST(request: Request, { params }: ProjectIdRouteProps): P
   apiLog("/api/projects/:id/share-token", "POST", 200, "rotated");
   return Response.json({
     ...shapeProject(updated),
-    shareUrl: shareUrl(new URL(request.url).origin, token),
+    shareUrl: shareUrl(token),
   });
 }
