@@ -1,0 +1,9 @@
+{
+  "name": "roughcut-tests",
+  "private": true,
+  "description": "Dependencies for the test suites that run inside containers. The version of playwright must match the image tag in docker-compose.test.yml.",
+  "dependencies": {
+    "pg": "8.16.0",
+    "playwright": "1.65.2"
+  }
+}

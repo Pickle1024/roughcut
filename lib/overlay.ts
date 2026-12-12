@@ -323,8 +323,11 @@ export const OVERLAY_SCRIPT = `<script>
           if (rg) {
             // The stored quote must match what the range actually contains;
             // anything else means the file changed and we must not highlight.
-            var foundText = rg.toString().replace(/\\s+/g, ' ').trim().slice(0, 500);
-            if (foundText === it.text) {
+            // Case-insensitive: CSS text-transform makes selection.toString()
+            // return rendered case while range.toString() returns source case.
+            var foundText = rg.toString().replace(/\\s+/g, ' ').trim().slice(0, 500).toLowerCase();
+            var wantText = String(it.text == null ? '' : it.text).replace(/\\s+/g, ' ').trim().slice(0, 500).toLowerCase();
+            if (foundText === wantText) {
               res.ok = true;
               res.rects = rangeRects(rg);
               if (!res.rects.length) res.ok = false;

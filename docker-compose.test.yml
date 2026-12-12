@@ -17,7 +17,7 @@ services:
       timeout: 3s
       retries: 12
 
-  app:
+  web:
     build: .
     environment:
       EDITOR_PASSWORD: test-editor-password
@@ -29,9 +29,22 @@ services:
       - "127.0.0.1:3001:3000"
     volumes:
       - test-files:/data/files
+      - ./test:/app/test:ro
     depends_on:
       db:
         condition: service_healthy
 
+  # Real-browser suites. The image ships the browsers but not the playwright
+  # package — test/package.json pins it (same version as the image tag) and is
+  # installed into the volume on every run. Nothing here touches the host.
+  browser:
+    image: mcr.microsoft.com/playwright:v1.65.2-noble
+    working_dir: /work
+    volumes:
+      - ./test:/work/test
+      - ./prisma/seed-assets:/work/prisma/seed-assets:ro
+      - browser-deps:/work/test/node_modules
+
 volumes:
   test-files:
+  browser-deps:

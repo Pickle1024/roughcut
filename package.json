@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "postinstall": "prisma generate"
+    "postinstall": "prisma generate",
+    "test": "bash scripts/test.sh"
   },
   "dependencies": {
     "@prisma/client": "^6",
