@@ -16,10 +16,10 @@ import { check, finish, fatal, loginCookie, apiCall, launch, readAsset, setupPro
     await page.waitForSelector(".sidebar-footer");
     await page.waitForTimeout(1500);
     const frame = page.frames().find((f) => f !== page.mainFrame() && f.url().includes("/file"));
-    const h3 = frame.locator("h3").first();
-    await h3.scrollIntoViewIfNeeded();
+    const h2 = frame.locator("h2").first();
+    await h2.scrollIntoViewIfNeeded();
     await page.waitForTimeout(400);
-    const box = await h3.boundingBox();
+    const box = await h2.boundingBox();
     await page.mouse.move(box.x + 2, box.y + box.height / 2);
     await page.mouse.down();
     await page.mouse.move(box.x + 120, box.y + box.height / 2, { steps: 8 });

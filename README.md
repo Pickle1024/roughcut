@@ -72,9 +72,9 @@ Seed the demo project:
 ```sh
 docker compose exec app node prisma/seed.mjs
 ```
-
 This creates a fictional "Fernhill Coffee launch" project entirely through the
-running app's own API — three deliverables with versions, ten client comments
+running app's own API — three deliverables with versions, eleven client
+comments
 from "Maya" (selections, an image pin, timeline points and ranges, one drawing)
 and an approval. Re-running it is safe; it skips when the project exists and
 prints the two URLs you need:
@@ -106,9 +106,10 @@ files to do a real round.
    "Approved by Maya" banner; switching the version dropdown to v1 shows her
    three resolved comments as cards. The Storyboard tab has four comments —
    two text selections, a pin on the box image, one general note. The Film tab
-   has three comments on the timeline (0:02, 0:04–0:06, 0:09) and the 0:09 one
-   carries a red rectangle drawn around the bean mark — click the card to jump
-   there and see the drawing.
+   has four comments — three on the timeline (0:02, 0:04–0:06, 0:09) plus one
+   general note — and the 0:09 one carries a red rectangle drawn around the
+   kraft box and the bean bags on the right of the end card. Click the card to
+   jump there and see the drawing.
 4. Your job as the editor: resolve comments while working through them
    (each card has the controls), upload the next version when a deliverable
    needs changes, and reopen an approved version if the client locked it too

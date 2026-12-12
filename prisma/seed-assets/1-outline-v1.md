@@ -1,25 +1,31 @@
-# Fernhill Club launch film: outline
+# Fernhill Club launch film: creative outline
 
 **Version 1.** Please comment on anything that feels off before we move to the storyboard.
 
-## Brief
+## The brief
 
-- **What:** a short film announcing Fernhill Club, a coffee subscription from Fernhill Coffee
-- **Where it runs:** Instagram, the Fernhill website and the launch email
-- **Who watches:** people who already buy good coffee but keep running out
-- **After watching, they should think:** "I never have to remember to buy coffee again."
+- **Product:** Fernhill Club, a coffee subscription from Fernhill Coffee. Fresh beans, delivered on a schedule.
+- **Audience:** people who already buy good coffee, but keep running out of it.
+- **One thing to remember:** "I never have to remember to buy coffee again."
+- **Where it runs:** Instagram feed and Stories, the Fernhill homepage, the launch email.
+
+## Creative direction
+
+- **Mood:** calm, warm, a little playful. A real morning, not an ad morning.
+- **Look:** live action, soft natural window light, a cool blue palette. The kraft box is the only warm accent, so the eye goes to the product.
+- **Cast:** two friends sharing a kitchen. Natural, unstyled, easy laughter.
+- **Sound:** music only, no voiceover. One short line of text per shot.
 
 ## Format
 
-- About 15 seconds, 16:9
-- No voiceover. Music and one short line of text per shot
-- Simple illustrated style in the brand colors
+- About 15 seconds, 16:9, with a 9:16 cut for Stories later
+- Three shots
 
 ## Story
 
-1. **Morning:** a cup of coffee on the counter as the sun comes up
-2. **Delivery:** a box of fresh beans arrives at the door
-3. **End card:** the Fernhill Club name and logo
+1. **Morning:** the first cup of the day by the window.
+2. **Delivery:** the Fernhill box arrives and gets opened on the counter.
+3. **End card:** the box and a fresh cup, with the Fernhill Club name.
 
 ## Open questions
 

@@ -148,9 +148,9 @@ async function seedProject(api, proj) {
           body: "No price in the film, please. It changes too often.",
           anchor: {
             selection: {
-              startPath: "ul:nth-of-type(3) > li:nth-of-type(1)",
+              startPath: "ul:nth-of-type(4) > li:nth-of-type(1)",
               startOffset: 0,
-              endPath: "ul:nth-of-type(3) > li:nth-of-type(1)",
+              endPath: "ul:nth-of-type(4) > li:nth-of-type(1)",
               endOffset: 36,
               text: "Should we show the price in the film",
             },
@@ -169,9 +169,9 @@ async function seedProject(api, proj) {
           body: "Let's do 12, three shots of 4 seconds.",
           anchor: {
             selection: {
-              startPath: "ul:nth-of-type(2) > li:nth-of-type(1)",
+              startPath: "ul:nth-of-type(3) > li:nth-of-type(1)",
               startOffset: 0,
-              endPath: "ul:nth-of-type(2) > li:nth-of-type(1)",
+              endPath: "ul:nth-of-type(3) > li:nth-of-type(1)",
               endOffset: 16,
               text: "About 15 seconds",
             },
@@ -201,16 +201,16 @@ async function seedProject(api, proj) {
   await mustPost(
     sbVersion.id,
     {
-      body: "Love this. Can the light be a bit warmer?",
+      body: "Love this. Can the light be a touch warmer?",
       anchor: {
         selection: {
-          startPath: "main:nth-of-type(1) > section:nth-of-type(1) > div:nth-of-type(1) > p:nth-of-type(2)",
-          startOffset: 40,
-          endPath: "main:nth-of-type(1) > section:nth-of-type(1) > div:nth-of-type(1) > p:nth-of-type(2)",
-          endOffset: 63,
-          text: "The sun rises behind it",
+          startPath: "main:nth-of-type(1) > section:nth-of-type(1) > div:nth-of-type(1) > dl:nth-of-type(1) > dd:nth-of-type(1)",
+          startOffset: 34,
+          endPath: "main:nth-of-type(1) > section:nth-of-type(1) > div:nth-of-type(1) > dl:nth-of-type(1) > dd:nth-of-type(1)",
+          endOffset: 58,
+          text: "her first cup of the day",
         },
-        text: "The sun rises behind it",
+        text: "her first cup of the day",
       },
     },
     "storyboard warm light selection",
@@ -219,13 +219,14 @@ async function seedProject(api, proj) {
   await mustPost(
     sbVersion.id,
     {
-      body: "Make the Fernhill name on the box bigger so it reads on a phone.",
+      body: "Can the box be bigger in frame? It needs to read on a phone.",
       anchor: {
-        path: "main:nth-of-type(1) > section:nth-of-type(2) > img:nth-of-type(1)",
+        path: "main:nth-of-type(1) > section:nth-of-type(2) > figure:nth-of-type(1) > img:nth-of-type(1)",
         text: "",
-        xPct: 33,
-        yPct: 70,
-        rect: { left: 0, top: 0, width: 408, height: 229.5 },
+        // the kraft box in the shot-2 image (centroid of the warm region)
+        xPct: 39,
+        yPct: 35,
+        rect: { left: 62, top: 742.25, width: 457.77, height: 257.48 },
       },
     },
     "storyboard box image comment",
@@ -238,10 +239,10 @@ async function seedProject(api, proj) {
           body: "Good, this matches the pricing page.",
           anchor: {
             selection: {
-              startPath: "main:nth-of-type(1) > section:nth-of-type(2) > div:nth-of-type(1) > p:nth-of-type(3)",
-              startOffset: 25,
-              endPath: "main:nth-of-type(1) > section:nth-of-type(2) > div:nth-of-type(1) > p:nth-of-type(3)",
-              endOffset: 40,
+              startPath: "main:nth-of-type(1) > section:nth-of-type(2) > div:nth-of-type(1) > dl:nth-of-type(1) > dd:nth-of-type(2)",
+              startOffset: 26,
+              endPath: "main:nth-of-type(1) > section:nth-of-type(2) > div:nth-of-type(1) > dl:nth-of-type(1) > dd:nth-of-type(2)",
+              endOffset: 41,
               text: "every two weeks",
             },
             text: "every two weeks",
@@ -257,35 +258,40 @@ async function seedProject(api, proj) {
     "storyboard general",
   );
 
-  // --- Film V1: three comments, one with a drawing --------------------------
+  // --- Film V1: four comments, one with a drawing ---------------------------
   const filmVersion = (await api("GET", `/api/projects/${proj.id}`)).data.project.deliverables.find(
     (d) => d.name === "Film",
   ).versions[0];
   await mustPost(
     filmVersion.id,
-    { body: "The steam is great. Keep it.", anchor: { timeSec: 2 } },
-    "film steam comment",
+    { body: "Love this moment. Hold it a beat longer.", anchor: { timeSec: 2 } },
+    "film hold moment comment",
   );
   await mustPost(
     filmVersion.id,
     {
-      body: "The box slides in too fast. Slow it down a little.",
+      body: "The cut into the laugh feels abrupt. Can we soften it?",
       anchor: { timeSec: 4, endTimeSec: 6 },
     },
-    "film slide range comment",
+    "film cut range comment",
   );
   await mustPost(
     filmVersion.id,
     {
-      body: "Can the bean mark be a bit smaller?",
+      body: "Can the box be the hero here? Push in a little.",
       anchor: { timeSec: 9 },
-      // A red frame around the bean mark on the end card (the mark sits at
-      // x 48-51%, y 25-30% of the frame; the name text starts at y 39%).
+      // A red frame around the kraft box and the two bags of beans on the
+      // right of the end card (they span x 65-95% / y 35-86% of the frame).
       drawing: {
-        strokes: [{ brush: "rect", color: "#ff3b30", points: [{ x: 42, y: 16 }, { x: 58, y: 36 }] }],
+        strokes: [{ brush: "rect", color: "#ff3b30", points: [{ x: 64, y: 30 }, { x: 97, y: 88 }] }],
       },
     },
-    "film bean mark comment",
+    "film box hero comment",
+  );
+  await mustPost(
+    filmVersion.id,
+    { body: "Music isn't in yet. Can we hear a temp track in V2?" },
+    "film temp track comment",
   );
 
   console.log(`seeded "${PROJECT_NAME}"`);

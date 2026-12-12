@@ -20,7 +20,7 @@ import { corruptCommentRange, close as closeDb } from "../lib/pg.mjs";
     const frame = await (async () => {
       for (let i = 0; i < 40; i++) {
         const f = page.frames().find((fr) => fr !== page.mainFrame() && fr.url().includes("/file"));
-        if (f && (await f.locator("h3").first().isVisible().catch(() => false))) return f;
+        if (f && (await f.locator("h2").first().isVisible().catch(() => false))) return f;
         await page.waitForTimeout(250);
       }
       throw new Error("deliverable frame with shots not found");
@@ -28,11 +28,11 @@ import { corruptCommentRange, close as closeDb } from "../lib/pg.mjs";
 
     // Pick a heading far down the document: shrinking the window rewraps the
     // content above it, so its position must move while the highlight follows.
-    const h3 = frame.locator("h3").last();
-    await h3.scrollIntoViewIfNeeded();
+    const h2 = frame.locator("h2").last();
+    await h2.scrollIntoViewIfNeeded();
     await page.waitForTimeout(300);
-    const box = await h3.boundingBox();
-    const h3Text = (await h3.textContent()).replace(/\s+/g, " ").trim();
+    const box = await h2.boundingBox();
+    const h2Text = (await h2.textContent()).replace(/\s+/g, " ").trim();
 
     // 1. drag-select the heading, the Comment button appears ABOVE the selection
     await page.mouse.move(box.x + 3, box.y + box.height / 2);
@@ -49,7 +49,7 @@ import { corruptCommentRange, close as closeDb } from "../lib/pg.mjs";
     await page.waitForSelector(".comment-box", { timeout: 5000 });
     const onLabel = await page.locator(".comment-box .on").textContent();
     const quoted = onLabel.replace(/^.*“/, "").replace(/”.*$/, "").trim();
-    check("box header carries the quote", onLabel.includes("Comment on:") && quoted.length > 0 && h3Text.toLowerCase().includes(quoted.toLowerCase()), JSON.stringify(onLabel));
+    check("box header carries the quote", onLabel.includes("Comment on:") && quoted.length > 0 && h2Text.toLowerCase().includes(quoted.toLowerCase()), JSON.stringify(onLabel));
     await page.waitForSelector(".sel-hl.pending", { timeout: 5000 });
     check("pending highlight drawn while box is open", true);
 
@@ -77,17 +77,17 @@ import { corruptCommentRange, close as closeDb } from "../lib/pg.mjs";
     const after = await page.locator(".sel-hl:not(.pending)").first().boundingBox();
     // the reload in step 4 detached the old frame handle: re-resolve it
     const frame2 = page.frames().find((f) => f !== page.mainFrame() && f.url().includes("/file"));
-    const h3After = await frame2.locator("h3").last().boundingBox();
+    const h2After = await frame2.locator("h2").last().boundingBox();
     const overlaps =
       after &&
-      after.x <= h3After.x + h3After.width &&
-      after.x + after.width >= h3After.x &&
-      after.y <= h3After.y + h3After.height &&
-      after.y + after.height >= h3After.y;
+      after.x <= h2After.x + h2After.width &&
+      after.x + after.width >= h2After.x &&
+      after.y <= h2After.y + h2After.height &&
+      after.y + after.height >= h2After.y;
     check(
       "highlight re-measured after resize (moved with the text)",
       Boolean(overlaps) && Math.abs(after.y - before.y) > 2,
-      JSON.stringify({ before, after, h3After })
+      JSON.stringify({ before, after, h2After })
     );
     check("no false mismatch after resize", (await page.locator(".quote.missing").count()) === 0);
     await page.setViewportSize({ width: 1440, height: 900 });
