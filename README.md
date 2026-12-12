@@ -1,5 +1,7 @@
 # Roughcut
 
+![Roughcut: a client's review page for a film, with a drawing and timed comments, beside a storyboard comment](docs/hero.png)
+
 Roughcut is a small, self-hosted review tool for video production work. One
 editor shares deliverables with a client through a private link; the client
 comments on exact spots — text selections, image pins, video timestamps and
@@ -321,7 +323,9 @@ every step (features, fixes, the test suite) was implemented in Viber sessions
 against the real Docker stack. [`DEVLOG.md`](DEVLOG.md) records that process
 one entry per step: what changed, why, and what testing found. The demo
 assets in `prisma/seed-assets/` (the outline, the storyboard HTML and the
-sample film) were prepared by the author outside Viber; everything else in
+sample film) and the header image `docs/hero.png` (a mockup of the
+app's interface around an AI-generated sample frame) were prepared by the author outside Viber;
+everything else in
 this repository was written in those sessions. Further design notes live in
 [`docs/SYSTEM_DESIGN.md`](docs/SYSTEM_DESIGN.md).
 
